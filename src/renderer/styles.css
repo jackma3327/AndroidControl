@@ -171,6 +171,18 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .termux-step-label { flex: 1; }
 .termux-step-detail { color: var(--muted); }
 
+/* Root wizard */
+.root-facts { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 10px 0; color: var(--muted); }
+.root-warnings { list-style: none; margin: 8px 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.root-warnings li { color: var(--warn); font-size: 13px; }
+.root-phases { list-style: none; margin: 12px 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.root-phase { display: flex; align-items: center; gap: 10px; padding: 6px 10px; background: var(--bg-soft); border: 1px solid var(--border); border-radius: 8px; }
+.root-phase-idx { width: 20px; height: 20px; flex: none; display: grid; place-items: center; border-radius: 50%; background: var(--bg-card); color: var(--muted); font-size: 12px; }
+.root-phase-label { flex: 1; }
+.root-notes { margin-top: 12px; padding: 10px 12px; background: var(--bg-soft); border: 1px solid var(--border); border-radius: 8px; }
+.root-notes-title { font-weight: 600; margin-bottom: 6px; }
+.root-notes ol { margin: 0; padding-left: 18px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+
 /* Group control */
 .group-entry {
   margin: 0 12px 8px; padding: 8px 12px; text-align: left;

@@ -16,6 +16,7 @@ import type {
   FileEntry,
   Macro,
   MacroSummary,
+  RootPlan,
   TermuxDeploySpec,
   TermuxStep,
   ScrcpyControl,
@@ -50,6 +51,7 @@ export const IpcChannel = {
   AutomationSave: "automation:save",
   AutomationDelete: "automation:delete",
   TermuxDeploy: "termux:deploy",
+  RootPlan: "root:plan",
   // Events (main -> renderer)
   EvtDevicesChanged: "evt:devices-changed",
   EvtScrcpyPacket: "evt:scrcpy-packet",
@@ -122,5 +124,9 @@ export interface ControlApi {
     deploy(spec: TermuxDeploySpec): Promise<TermuxStep[]>;
     /** Subscribe to per-step progress during a deploy; returns unsubscribe. */
     onProgress(cb: (steps: TermuxStep[]) => void): () => void;
+  };
+  root: {
+    /** Profile the device + match a recipe → read-only plan, recipe, warnings. */
+    plan(serial: string): Promise<RootPlan>;
   };
 }

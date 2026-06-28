@@ -225,6 +225,92 @@ export interface Macro {
   events: MacroEvent[];
 }
 
+// --- Root wizard (L4) -----------------------------------------------------
+
+/** Root-relevant device facts gathered before any destructive action. */
+export interface RootProfile {
+  serial: string;
+  brand?: string;
+  manufacturer?: string;
+  /** ro.product.device codename, e.g. "oriole" (Pixel 6). */
+  device?: string;
+  model?: string;
+  androidVersion?: string;
+  sdk?: number;
+  buildFingerprint?: string;
+  /** ro.boot.flash.locked: bootloader locked? undefined = unknown. */
+  bootloaderLocked?: boolean;
+  /** A/B slot suffix ("_a"/"_b") if present → device is A/B. */
+  slotSuffix?: string;
+  /** Whether the device has a dedicated init_boot partition (GKI, Android 13+). */
+  hasInitBoot?: boolean;
+  /** Partition whose ramdisk Magisk patches: "init_boot" or "boot". */
+  bootPartition?: "init_boot" | "boot";
+}
+
+/** Phases of the root state machine, in execution order (+ terminal states). */
+export type RootPhase =
+  | "preflight"
+  | "unlock"
+  | "acquire"
+  | "patch"
+  | "backup"
+  | "flash"
+  | "verify"
+  | "done"
+  | "recover"
+  | "failed";
+
+export type RootPhaseStatus =
+  | "pending"
+  | "running"
+  | "success"
+  | "error"
+  | "skipped"
+  | "awaiting-confirm";
+
+export interface RootPhaseState {
+  phase: RootPhase;
+  label: string;
+  status: RootPhaseStatus;
+  detail?: string;
+  /** Destructive phases require explicit user confirmation before action. */
+  destructive: boolean;
+}
+
+/** How a device family unlocks its bootloader. */
+export type RootUnlockMethod = "fastboot" | "mi-unlock" | "manual";
+
+/** A data-driven matcher + guidance for a device family. */
+export interface RootRecipe {
+  id: string;
+  label: string;
+  /** All present criteria must hold; more criteria = more specific = higher score. */
+  match: {
+    brand?: string;
+    manufacturer?: string;
+    /** Exact codename match (ro.product.device). */
+    device?: string;
+    minSdk?: number;
+  };
+  unlockMethod: RootUnlockMethod;
+  /** Family-specific instructions/cautions shown in the wizard. */
+  notes: string[];
+}
+
+export interface RootRecipeMatch {
+  recipe: RootRecipe;
+  score: number;
+}
+
+/** The full wizard plan: profile + chosen recipe + phase checklist + warnings. */
+export interface RootPlan {
+  profile: RootProfile;
+  recipe?: RootRecipe;
+  phases: RootPhaseState[];
+  warnings: string[];
+}
+
 // --- Termux one-tap deploy (automation) ----------------------------------
 
 /** A request to install Termux and run a script inside it on one device. */

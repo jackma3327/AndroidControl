@@ -10,6 +10,7 @@ import { ScrcpyManager } from "./scrcpy/ScrcpyManager.js";
 import { TaskQueue } from "./services/TaskQueue.js";
 import { MacroStore } from "./services/automation.js";
 import { registerIpc } from "./ipc.js";
+import { setupAutoUpdate } from "./updater.js";
 
 let mainWindow: BrowserWindow | null = null;
 
@@ -58,6 +59,9 @@ app.whenReady().then(() => {
   mainWindow = createWindow();
   registerIpc(adb, manager, scrcpy, tasks, macros, () => mainWindow);
   manager.start();
+
+  // Check for updates in the background (no-op in dev / when no feed is set).
+  void setupAutoUpdate((m) => console.log("[updater]", m));
 
   app.on("before-quit", () => void scrcpy.stopAll());
 

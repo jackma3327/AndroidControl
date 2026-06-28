@@ -89,6 +89,9 @@ const api: ControlApi = {
       return () => ipcRenderer.removeListener(IpcChannel.EvtTermuxProgress, listener);
     },
   },
+  root: {
+    plan: (serial) => ipcRenderer.invoke(IpcChannel.RootPlan, serial),
+  },
 };
 
 contextBridge.exposeInMainWorld("api", api);

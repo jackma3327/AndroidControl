@@ -20,6 +20,7 @@ import { EventEmitter } from "node:events";
 import { createServer, type Server, type Socket } from "node:net";
 
 import type { AdbClient } from "../adb/AdbClient.js";
+import { resolveServerJar as resolveBundledServerJar } from "../bin.js";
 import type {
   ScrcpyControl,
   ScrcpyMeta,
@@ -310,7 +311,8 @@ class ByteReader {
 }
 
 function resolveServerJar(): string {
-  const jar = process.env.SCRCPY_SERVER_JAR?.trim();
+  // Env override → bundled resources/bin/scrcpy-server → error.
+  const jar = resolveBundledServerJar();
   if (!jar) {
     throw new Error(
       "scrcpy server jar not configured. Set SCRCPY_SERVER_JAR to a scrcpy-server " +

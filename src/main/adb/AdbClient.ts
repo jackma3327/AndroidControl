@@ -10,21 +10,14 @@ import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child
 import { promisify } from "node:util";
 
 import type { AdbStatus, DeviceState, DeviceSummary, ShellResult } from "../../shared/types.js";
+import { resolveAdbPath } from "../bin.js";
+
+export { resolveAdbPath };
 
 const execFileAsync = promisify(execFile);
 
 /** Max bytes to buffer from a single adb invocation (10 MiB). */
 const MAX_BUFFER = 10 * 1024 * 1024;
-
-/**
- * Resolve the adb binary path. Precedence:
- *   1. ANDROIDCONTROL_ADB env override (used in dev / tests)
- *   2. (future) bundled binary under resources/bin/<platform>
- *   3. "adb" on PATH
- */
-export function resolveAdbPath(): string {
-  return process.env.ANDROIDCONTROL_ADB?.trim() || "adb";
-}
 
 export class AdbClient {
   constructor(private readonly adbPath: string = resolveAdbPath()) {}

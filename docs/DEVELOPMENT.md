@@ -21,11 +21,13 @@
 | 自动化(声明式脚本) | M4 | ✅ 已建成,待真机联调 | `src/shared/script.ts`, `src/renderer/tabs/MirrorTab.tsx` |
 | 自动化(Termux 一键部署) | M4 | ✅ 框架已建成,待真机联调 | `src/main/services/termux.ts`, `src/renderer/tabs/AdvancedTab.tsx` |
 | 自动化(找图找色) | M4 | ⬜ 未实现 | — |
-| Root 向导 | L4 | ⬜ 未实现(设计完成) | — |
+| Root 向导(评估 + 状态机) | L4 | ◐ 评估只读已建成 + 状态机已测,执行待能力原语 | `src/main/root/*`, `src/renderer/tabs/AdvancedTab.tsx` |
 | boot 镜像获取流水线 | Root 前置 | ◐ 仅 payload 解析就绪 | — |
-| 打包/签名/自动更新 | M6 | ⬜ 未实现 | — |
+| 打包/签名/自动更新 | M6 | ◐ 配置/二进制解析/更新骨架已建成,待证书+随包二进制 | `electron-builder.yml`, `src/main/{bin,updater}.ts` |
 
-测试:`vitest` 81 个用例全过;`tsc --noEmit` 全绿;`electron-vite build` 三端打包通过。
+测试:`vitest` 110 个用例全过;`tsc --noEmit` 全绿;`electron-vite build` 三端打包通过。
+
+文档:开发主文档(本文)+ [自动化使用手册](AUTOMATION.md) + [打包发布手册](PACKAGING.md)。
 
 ---
 
@@ -51,6 +53,8 @@ src/
 ├─ main/                    主进程(Node 能力)
 │  ├─ index.ts             应用生命周期 + 窗口 + 服务装配
 │  ├─ ipc.ts               所有 ipcMain.handle 注册
+│  ├─ bin.ts               外部二进制解析:env→随包→PATH(纯,已测)
+│  ├─ updater.ts           electron-updater 自动更新(打包态 + 守卫)
 │  ├─ adb/AdbClient.ts     adb 封装:exec/shell/spawn/listDevices
 │  ├─ device/
 │  │  ├─ DeviceManager.ts  轮询 adb、热插拔事件、info 缓存
@@ -59,7 +63,7 @@ src/
 │  │  ├─ protocol.ts       纯协议:demuxer + 控制消息字节编码(已测)
 │  │  ├─ ScrcpySession.ts  单会话编排:推jar/隧道/spawn/握手/清理
 │  │  └─ ScrcpyManager.ts  多会话管理 + 转发渲染进程
-│  └─ services/
+│  ├─ services/
 │     ├─ files.ts          push/pull/ls
 │     ├─ apps.ts           pm list/install/uninstall
 │     ├─ TaskQueue.ts      批量任务通用调度器(并发上限/失败隔离,已测)
@@ -67,6 +71,13 @@ src/
 │     ├─ automation.ts     宏持久化 MacroStore + 文件名净化(已测)
 │     ├─ termux.ts         Termux 一键部署编排 + 纯计划/键入编码(已测)
 │     └─ payload/          payload.bin manifest 解析(+ CLI)
+│  └─ root/                Root 向导(L4)
+│     ├─ profile.ts        DeviceProfiler:锁/分区/A-B(纯 buildRootProfile,已测)
+│     ├─ recipes.ts        配方匹配评分 Pixel+小米(纯,已测)
+│     ├─ orchestrator.ts   可恢复状态机 + 注入能力原语(mock 全测)
+│     ├─ vault.ts          SafetyVault 路径/断点/日志(纯 paths,已测)
+│     ├─ plan.ts           只读评估计划 + 风险警告(纯,已测)
+│     └─ fastboot.ts       FastbootService(thin IO,待接入执行链)
 ├─ preload/index.ts        contextBridge,把 ControlApi 暴露到 window.api
 └─ renderer/               渲染层(React,无 Node 权限)
    ├─ App.tsx, main.tsx, styles.css
@@ -237,15 +248,18 @@ npm run dev          # 启动 Electron + HMR
 - **后续(root 路径)**:可直接写 `~/.termux/termux.properties`(`allow-external-apps=true`)并用 `RUN_COMMAND` intent,做到确定性、无首启竞态的执行。
 - **测试**:计划顺序/标签、包名默认与覆盖、`monkey` 启动串、`bash` 注入行、`%s` 空格编码、脚本换行规范化(见 `services/termux.test.ts`);执行器的 adb/fs 副作用待真机冒烟。
 
-### 10.4 Root 向导(L4)
-按设计文档的"配方引擎 + 可恢复状态机 + SafetyVault"实现:
-1. **DeviceProfiler**:扩展 `deviceInfo.ts`,补 `ro.boot.flash.locked`、`slot_suffix`、`init_boot` 存在性等(部分已采集)
-2. **RecipeEngine**:`recipes/*.json` 数据驱动,`match(profile)` 评分;首发 Pixel + 小米
-3. **状态机** `RootOrchestrator`:PREFLIGHT→UNLOCK→ACQUIRE→PATCH→BACKUP→FLASH→VERIFY/RECOVER,每步 precheck/action/verify + `state.json` 断点
-4. **能力原语**:`FastbootService`(getvar/flash/unlock/reboot)、`MagiskService`、复用 `AdbClient`
-5. **SafetyVault**:`vault/<serial>/<ts>/` 存原始 boot、补丁镜像、日志、断点
-6. **强约束**:解锁/刷写每步用户确认 + 风险声明;禁止自动 `flashing lock`
-7. 测试:Mock 设备跑状态机全流程 + 各 phase 失败/回滚;`match()` 优先级
+### 10.4 Root 向导(L4) — ◐ 评估只读 + 状态机已建成
+
+代码在 `src/main/root/*`,按"配方引擎 + 可恢复状态机 + SafetyVault"落地:
+
+1. ✅ **DeviceProfiler**(`profile.ts`):`buildRootProfile()`(纯)从 getprop + init_boot 探测得出 `bootloaderLocked`/`slotSuffix`/`hasInitBoot` 与目标 `bootPartition`(init_boot vs boot);`collectRootProfile()` 负责 adb 往返。测见 `profile.test.ts`。
+2. ✅ **RecipeEngine**(`recipes.ts`):`scoreRecipe`/`matchRecipe`(纯)按特异性评分(精确 codename > 品牌级),present criterion 不符即判 0;内置 Pixel + 小米配方。测见 `recipes.test.ts`(优先级、不区分大小写、disqualify)。
+3. ✅ **状态机**(`orchestrator.ts`):`runRoot()` 走 PREFLIGHT→UNLOCK→ACQUIRE→PATCH→BACKUP→FLASH→VERIFY,破坏性阶段 `confirm` 门控、失败进 RECOVER(刷回原始 boot)、`completed[]` 断点续跑;所有副作用经注入的 `RootCapabilities`/`RootVault`。测见 `orchestrator.test.ts`(成功/跳过解锁/取消门控/无配方失败/刷写失败回滚/断点恢复,全用 mock)。
+4. ◐ **能力原语**:`FastbootService`(`fastboot.ts`,getvar/flash/unlock/reboot,thin IO wrapper)已建;**Magisk 修补 + boot 镜像获取(见 10.5)尚未接入**,故执行链尚未对接 UI 按钮。
+5. ✅ **SafetyVault**(`vault.ts`):`vault/<serial>/<ts>/` 存原始/补丁 boot + `state.json` 断点 + 日志;`safeSegment` 防路径穿越。测见 `vault.test.ts`。
+6. ✅ **强约束 + 评估 UI**:`buildRootPlan()`(`plan.ts`,纯)汇总配方/阶段清单/风险警告;`AdvancedTab` 的 Root 向导面板**只读**展示机型/分区/锁状态 + 分阶段计划 + 配方要点。禁止自动 `flashing lock`(状态机里无此动作)。测见 `plan.test.ts`。
+
+> **现状**:评估只读 + 状态机(mock 全测)已就绪。**待接入即可执行**:Magisk 修补能力 + boot 镜像流水线(10.5)+ 真机校验 `verifyRoot`;接好后把 `RootCapabilities` 实例喂给 `runRoot` 并加执行型 IPC/确认 UI 即可开放执行。
 
 ### 10.5 boot 镜像获取流水线(Root 前置)
 已就绪:payload manifest 解析(全量/增量判定 + 分区列表)。待补:
@@ -256,12 +270,15 @@ npm run dev          # 启动 Electron + HMR
 5. **内容寻址缓存**:`cache/blobs/<sha>`,sqlite 索引,抽出的镜像长留
 6. 测试:用小样本 payload/zip 验证抽取与增量拦截(已有 manifest 测试为基础)
 
-### 10.6 打包 / 签名 / 自动更新(M6)
-1. 接入 **electron-builder**,产出 Win NSIS + macOS dmg
-2. **二进制随包**:`resources/bin/<platform>/{adb,fastboot,scrcpy-server,payload-dumper-go}`,运行时优先用内置(改 `resolveAdbPath`/`resolveServerJar` 加内置查找)
-3. **签名**:Windows 代码签名证书;macOS 开发者证书 + `notarize`(否则 Gatekeeper 拦)
-4. **自动更新**:electron-updater + 发布渠道
-5. macOS 需对随包二进制一并签名
+### 10.6 打包 / 签名 / 自动更新(M6) — ◐ 骨架已建成
+
+详见 [PACKAGING.md](PACKAGING.md)。已落地:
+
+1. ✅ **electron-builder**:`electron-builder.yml`(Win NSIS + macOS dmg)+ `npm run pack/dist/dist:win/dist:mac` 脚本。
+2. ✅ **二进制随包解析**:`src/main/bin.ts` 的 `resolveBinary()`(纯,已测)优先级 **env 覆盖 → `resources/bin/<platform>` → PATH**;`resolveAdbPath`/`resolveFastbootPath`/`resolveServerJar` 统一走此逻辑;`extraResources` 把 `resources/bin/${os}` 装进包内 `bin/`。二进制本身不入库(`.gitignore`),由发布流程放置。
+3. ✅ **自动更新**:`src/main/updater.ts` 仅打包态运行、动态加载 electron-updater、失败静默;feed 配在 yml `publish`。
+4. ◐ **签名/公证**:hardened runtime + `build/entitlements.mac.plist` 已备;证书/公证账号为环境变量驱动(见 PACKAGING.md §4),**待提供证书**。
+5. ⬜ 随包 `payload-dumper-go` 等待 10.5 流水线落地后纳入。
 
 ---
 
@@ -295,6 +312,7 @@ npm run dev          # 启动 Electron + HMR
 
 ## 14. 参考
 
+- **自动化使用手册**(录制/回放、声明式脚本、Termux 一键部署的原理与使用步骤):[AUTOMATION.md](AUTOMATION.md)
 - 设计细节:Root 向导分阶段、boot 镜像策略链等见对话设计稿(后续可拆为 `docs/ROOT_WIZARD.md`、`docs/BOOT_IMAGE.md`)
 - scrcpy 协议:`src/main/scrcpy/protocol.ts` 顶部注释
 - payload 格式:`src/main/services/payload/manifest.ts` 顶部注释

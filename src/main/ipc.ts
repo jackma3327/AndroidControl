@@ -11,6 +11,8 @@ import { listRemoteDir, pull, push } from "./services/files.js";
 import { inspectPayloadFile } from "./services/payload/index.js";
 import { buildBatch } from "./services/batch.js";
 import { deployTermux } from "./services/termux.js";
+import { collectRootProfile } from "./root/profile.js";
+import { buildRootPlan } from "./root/plan.js";
 import type { TaskQueue } from "./services/TaskQueue.js";
 import type { MacroStore } from "./services/automation.js";
 import type {
@@ -106,6 +108,11 @@ export function registerIpc(
   // Termux one-tap deploy. Sender-aware so per-step progress routes to caller.
   ipcMain.handle(IpcChannel.TermuxDeploy, (e, spec: TermuxDeploySpec) =>
     deployTermux(adb, spec, (steps) => e.sender.send(IpcChannel.EvtTermuxProgress, steps)),
+  );
+
+  // Root wizard: read-only profiling + plan (executing the plan is gated).
+  ipcMain.handle(IpcChannel.RootPlan, async (_e, serial: string) =>
+    buildRootPlan(await collectRootProfile(adb, serial)),
   );
 
   // Push device list / task changes to the renderer.

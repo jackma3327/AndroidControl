@@ -1,0 +1,61 @@
+# electron-builder configuration (M6). Produces Windows NSIS + macOS dmg.
+# Run after `electron-vite build` (the npm scripts chain them):
+#   npm run dist        # current OS
+#   npm run dist:win    # Windows NSIS
+#   npm run dist:mac    # macOS dmg
+#
+# Signing/notarization are env-driven and documented in docs/PACKAGING.md;
+# without certs you still get installable (unsigned) artifacts for testing.
+
+appId: com.androidcontrol.app
+productName: AndroidControl
+copyright: Copyright © 2026
+
+directories:
+  output: release
+  buildResources: build
+
+# electron-vite emits the app into out/; package that plus node_modules.
+files:
+  - out/**/*
+  - package.json
+
+# Bundled external binaries live in resources/bin/<platform>/ and are surfaced
+# at runtime via process.resourcesPath/bin (see src/main/bin.ts). asarUnpack is
+# unnecessary because extraResources are placed outside the asar already.
+extraResources:
+  - from: resources/bin/${os}
+    to: bin
+    filter:
+      - "**/*"
+
+asar: true
+
+win:
+  target:
+    - nsis
+  artifactName: ${productName}-${version}-setup.${ext}
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  perMachine: false
+
+mac:
+  category: public.app-category.developer-tools
+  target:
+    - dmg
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  # Entitlements needed for the bundled adb/fastboot child processes.
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+
+dmg:
+  artifactName: ${productName}-${version}.${ext}
+
+# Auto-update feed. Point this at your release host before publishing; the app
+# wires electron-updater in production (src/main/updater.ts).
+publish:
+  provider: generic
+  url: https://example.com/androidcontrol/updates/

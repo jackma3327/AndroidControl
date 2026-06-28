@@ -1,22 +1,116 @@
 import { useEffect, useState } from "react";
 
 import type { PayloadManifest } from "../../main/services/payload/types.js";
-import type { TermuxStep } from "../../shared/types.js";
+import type { RootPhaseState, RootPlan, TermuxStep } from "../../shared/types.js";
 import { formatBytes } from "../format.js";
 
 export function AdvancedTab({ serial }: { serial: string }) {
   return (
     <div className="advanced">
       <div className="notice warn">
-        ⚠️ 高级功能涉及刷机/Root,可能清空数据、失去保修甚至变砖。完整 Root
-        向导(解锁引导 → 获取 boot 镜像 → Magisk 打补丁 → 刷写 → 校验/回滚)将在后续里程碑接入,
-        当前提供 payload 检查与 shell 工具。
+        ⚠️ 高级功能涉及刷机/Root,可能清空数据、失去保修甚至变砖。每个破坏性阶段都需逐步确认,
+        本工具绝不自动锁回 Bootloader。
       </div>
+      <RootWizard serial={serial} />
       <TermuxDeployPanel serial={serial} />
       <PayloadInspector />
       <ShellRunner serial={serial} />
     </div>
   );
+}
+
+function RootWizard({ serial }: { serial: string }) {
+  const [plan, setPlan] = useState<RootPlan | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const assess = async () => {
+    setBusy(true);
+    setError(null);
+    setPlan(null);
+    try {
+      setPlan(await window.api.root.plan(serial));
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const p = plan?.profile;
+
+  return (
+    <section className="panel">
+      <h3>Root 向导(评估)</h3>
+      <p className="muted small">
+        检测机型/分区/锁状态并匹配配方,列出分阶段计划与风险。<strong>当前为只读评估</strong>:
+        破坏性执行(解锁/刷写)的能力原语与 boot 镜像流水线将在后续里程碑接入后开放。
+      </p>
+      <div className="toolbar">
+        <button onClick={assess} disabled={busy}>
+          {busy ? "检测中…" : "检测设备并生成计划"}
+        </button>
+        {plan?.recipe && <span className="badge ok">配方:{plan.recipe.label}</span>}
+        {plan && !plan.recipe && <span className="badge bad">无匹配配方</span>}
+      </div>
+
+      {error && <div className="notice error">{error}</div>}
+
+      {p && (
+        <>
+          <div className="root-facts mono small">
+            <span>{p.brand} · {p.model || p.device}</span>
+            <span>Android {p.androidVersion} (SDK {p.sdk})</span>
+            <span>分区 {p.bootPartition}{p.slotSuffix ? ` · A/B ${p.slotSuffix}` : ""}</span>
+            <span>
+              Bootloader{" "}
+              {p.bootloaderLocked === undefined ? "未知" : p.bootloaderLocked ? "已锁" : "已解锁"}
+            </span>
+          </div>
+
+          {plan!.warnings.length > 0 && (
+            <ul className="root-warnings">
+              {plan!.warnings.map((w, i) => (
+                <li key={i}>⚠️ {w}</li>
+              ))}
+            </ul>
+          )}
+
+          <ol className="root-phases">
+            {plan!.phases.map((ph) => (
+              <RootPhaseRow key={ph.phase} phase={ph} />
+            ))}
+          </ol>
+
+          {plan!.recipe && (
+            <div className="root-notes">
+              <div className="root-notes-title">{plan!.recipe.label} · 操作要点</div>
+              <ol>
+                {plan!.recipe.notes.map((n, i) => (
+                  <li key={i}>{n}</li>
+                ))}
+              </ol>
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+function RootPhaseRow({ phase }: { phase: RootPhaseState }) {
+  return (
+    <li className="root-phase">
+      <span className="root-phase-idx">{phaseIndex(phase.phase)}</span>
+      <span className="root-phase-label">{phase.label}</span>
+      {phase.destructive && <span className="badge bad">破坏性</span>}
+    </li>
+  );
+}
+
+const PHASE_ORDER = ["preflight", "unlock", "acquire", "patch", "backup", "flash", "verify"];
+function phaseIndex(phase: string): number {
+  return PHASE_ORDER.indexOf(phase) + 1;
 }
 
 const DEFAULT_TERMUX_SCRIPT = [

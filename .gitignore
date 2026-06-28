@@ -1,5 +1,10 @@
 node_modules/
 dist/
 out/
+release/
 *.log
 .DS_Store
+
+# Bundled external binaries are placed by the release flow, not committed.
+resources/bin/*/
+
