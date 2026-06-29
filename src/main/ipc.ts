@@ -1,6 +1,8 @@
 /** Registers all ipcMain handlers and wires device events to the renderer. */
 
-import { ipcMain, type BrowserWindow } from "electron";
+import { join } from "node:path";
+
+import { app, ipcMain, type BrowserWindow } from "electron";
 
 import { IpcChannel } from "../shared/ipc.js";
 import type { AdbClient } from "./adb/AdbClient.js";
@@ -13,11 +15,15 @@ import { buildBatch } from "./services/batch.js";
 import { deployTermux } from "./services/termux.js";
 import { collectRootProfile } from "./root/profile.js";
 import { buildRootPlan } from "./root/plan.js";
+import { RootRunner } from "./root/runner.js";
+import { inspectBootFile } from "./boot/inspect.js";
+import { findColorOnDevice, findImageOnDevice } from "./vision/index.js";
 import type { TaskQueue } from "./services/TaskQueue.js";
 import type { MacroStore } from "./services/automation.js";
 import type {
   BatchTask,
   BatchTaskSpec,
+  ColorSpec,
   Macro,
   ScrcpyControl,
   ScrcpyStartOptions,
@@ -114,6 +120,38 @@ export function registerIpc(
   ipcMain.handle(IpcChannel.RootPlan, async (_e, serial: string) =>
     buildRootPlan(await collectRootProfile(adb, serial)),
   );
+
+  // Boot-image inspection (local file): container kind / boot magic / sha256.
+  ipcMain.handle(IpcChannel.BootInspect, (_e, filePath: string) => inspectBootFile(filePath));
+
+  // Vision: find color / find image on the device screen (matching in main).
+  ipcMain.handle(IpcChannel.VisionFindColor, (_e, serial: string, spec: ColorSpec) =>
+    findColorOnDevice(adb, serial, spec),
+  );
+  ipcMain.handle(
+    IpcChannel.VisionFindImage,
+    (_e, serial: string, templatePath: string, threshold?: number) =>
+      findImageOnDevice(adb, serial, templatePath, threshold),
+  );
+
+  // Root execution: gated state machine with a confirm round-trip. One run at a
+  // time; the active runner receives the renderer's confirm responses.
+  const userData = app.getPath("userData");
+  let rootRunner: RootRunner | null = null;
+  ipcMain.handle(IpcChannel.RootExecute, async (e, serial: string) => {
+    rootRunner = new RootRunner(adb, userData, join(userData, "cache"), {
+      onProgress: (phases) => e.sender.send(IpcChannel.EvtRootProgress, phases),
+      onConfirm: (req) => e.sender.send(IpcChannel.EvtRootConfirm, req),
+    });
+    try {
+      return await rootRunner.run(serial);
+    } finally {
+      rootRunner = null;
+    }
+  });
+  ipcMain.on(IpcChannel.RootConfirmRespond, (_e, id: string, ok: boolean) => {
+    rootRunner?.respond(id, ok);
+  });
 
   // Push device list / task changes to the renderer.
   manager.on("changed", (devices) => {

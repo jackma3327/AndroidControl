@@ -15,17 +15,17 @@
 | 应用管理 | M1 | ✅ 已建成 | `src/main/services/apps.ts` |
 | 屏幕镜像与操控(单机) | M2 | ✅ 已建成,待真机联调 | `src/main/scrcpy/*`, `src/renderer/scrcpy/player.ts` |
 | payload.bin manifest 解析 | Root 前置 | ✅ 已建成 | `src/main/services/payload/*` |
+| boot 镜像流水线(引擎+插件) | Root 前置 | ✅ 引擎/插件/下载器已建成 | `src/main/boot/*` |
 | 群控网格 + 操作广播 | M3 | ✅ 已建成,待真机联调 | `src/renderer/tabs/GroupTab.tsx`, `src/renderer/scrcpy/{coords,pool}.ts` |
 | 批量任务队列 | M3 | ✅ 已建成 | `src/main/services/{TaskQueue,batch}.ts`, `src/renderer/tabs/BatchTasksPanel.tsx` |
 | 自动化(录制/回放) | M4 | ✅ 已建成,待真机联调 | `src/shared/macro.ts`, `src/main/services/automation.ts`, `src/renderer/automation/recorder.ts` |
 | 自动化(声明式脚本) | M4 | ✅ 已建成,待真机联调 | `src/shared/script.ts`, `src/renderer/tabs/MirrorTab.tsx` |
 | 自动化(Termux 一键部署) | M4 | ✅ 框架已建成,待真机联调 | `src/main/services/termux.ts`, `src/renderer/tabs/AdvancedTab.tsx` |
-| 自动化(找图找色) | M4 | ⬜ 未实现 | — |
-| Root 向导(评估 + 状态机) | L4 | ◐ 评估只读已建成 + 状态机已测,执行待能力原语 | `src/main/root/*`, `src/renderer/tabs/AdvancedTab.tsx` |
-| boot 镜像获取流水线 | Root 前置 | ◐ 仅 payload 解析就绪 | — |
+| 自动化(找图找色) | M4 | ✅ 引擎+UI已建成(纯像素,非 OpenCV) | `src/main/vision/*` |
+| Root 向导(评估 + 状态机 + 执行) | L4 | ◐ 执行链已接入,待真机 + Magisk/固件源 | `src/main/root/*`, `src/renderer/tabs/AdvancedTab.tsx` |
 | 打包/签名/自动更新 | M6 | ◐ 配置/二进制解析/更新骨架已建成,待证书+随包二进制 | `electron-builder.yml`, `src/main/{bin,updater}.ts` |
 
-测试:`vitest` 110 个用例全过;`tsc --noEmit` 全绿;`electron-vite build` 三端打包通过。
+测试:`vitest` 149 个用例全过;`tsc --noEmit` 全绿;`electron-vite build` 三端打包通过。
 
 文档:开发主文档(本文)+ [自动化使用手册](AUTOMATION.md) + [打包发布手册](PACKAGING.md)。
 
@@ -77,7 +77,26 @@ src/
 │     ├─ orchestrator.ts   可恢复状态机 + 注入能力原语(mock 全测)
 │     ├─ vault.ts          SafetyVault 路径/断点/日志(纯 paths,已测)
 │     ├─ plan.ts           只读评估计划 + 风险警告(纯,已测)
-│     └─ fastboot.ts       FastbootService(thin IO,待接入执行链)
+│     ├─ fastboot.ts       FastbootService(thin IO)
+│     ├─ capabilities.ts   RealRootCapabilities:acquire/verifyRoot/Magisk 装配
+│     └─ runner.ts         执行桥:confirm 往返(PendingConfirms 已测)+ 进度
+│  ├─ boot/                boot 镜像流水线(10.5)
+│  │  ├─ probe.ts          容器魔数探测(纯,已测)
+│  │  ├─ verify.ts         SHA-256 + boot 魔数校验(纯,已测)
+│  │  ├─ extract.ts        递归 Extractor + 深度护栏(注入插件,已测)
+│  │  ├─ plugins.ts        真实插件 zip/gzip(zlib,已测)+ payload(thin IO)
+│  │  ├─ unzip.ts          纯 ZIP 读取(zlib inflateRaw,已测)
+│  │  ├─ download.ts       断点续传下载器(range 逻辑纯,已测)
+│  │  ├─ firmwareIndex.ts  固件源匹配/排序(纯,已测)
+│  │  ├─ cache.ts          内容寻址缓存 blobs/<sha>(纯 paths,已测)
+│  │  └─ inspect.ts        本地文件检查(boot.inspect IPC)
+│  ├─ vision/              找图找色(M4)
+│  │  ├─ match.ts          findColor / findTemplate SAD(纯,已测)
+│  │  ├─ screencap.ts      raw screencap 解析 + 采集(parse 纯,已测)
+│  │  ├─ png.ts            最小 PNG 解码(zlib,已测)
+│  │  └─ index.ts          vision.findColor/findImage 服务
+│  ├─ bin.ts               外部二进制解析 env→随包→PATH(纯,已测)
+│  └─ updater.ts           electron-updater 守卫接线(仅打包态)
 ├─ preload/index.ts        contextBridge,把 ControlApi 暴露到 window.api
 └─ renderer/               渲染层(React,无 Node 权限)
    ├─ App.tsx, main.tsx, styles.css
@@ -236,7 +255,14 @@ npm run dev          # 启动 Electron + HMR
 
 > M4 录制/回放/声明式脚本已完成。**待真机联调**:回放时序精度、群控广播坐标精度。**未实现**:
 > - **脚本引擎(沙箱版)**:Worker 内 JS 沙箱,暴露 `tap/swipe/sleep/findImage` 命令式 API(当前为声明式 JSON,无循环/条件)
-> - **找图找色**:接入 OpenCV(wasm 或原生),输入设备截图(`screencap`)
+
+#### 找图找色(`vision/*`) — ✅ 已建成(纯像素,非 OpenCV)
+对设备当前屏幕做纯像素匹配,**不引入 OpenCV**(精确/近似匹配已能满足脚本点按;尺度/旋转不变性留作 OpenCV/wasm 加速):
+- **采集**:`screencap`(原始非 `-p`),`parseScreencap`(纯)按尺寸探测 12/16 字节头,得 RGBA 缓冲,**省去 PNG 解码**。
+- **找色**:`findColor`(纯)按逐通道容差扫描首个命中像素。
+- **找图**:`findTemplate`(纯)SAD 相似度滑窗,返回最佳位置 + 分数,低于阈值返回 null;模板 PNG 由 `decodePng`(纯,zlib + 反过滤,支持 8 位 RGB/RGBA)解码。
+- 匹配在主进程完成(帧大,不传渲染层),`vision.findColor/findImage` IPC 仅回传坐标;UI 见 `AdvancedTab` 的「找图找色」面板。
+- **测试**:`match.test.ts`(找色容差/缺失、模板精确命中/阈值拒绝/越界)、`screencap.test.ts`(12/16 头)、`png.test.ts`(构造 PNG 往返)。
 
 #### Termux 一键部署(`services/termux.ts`)
 把"装 Termux → 在其中跑脚本"做成单设备六步流水线(install → push → chmod → launch → wait → inject),**免 root**:
@@ -255,20 +281,25 @@ npm run dev          # 启动 Electron + HMR
 1. ✅ **DeviceProfiler**(`profile.ts`):`buildRootProfile()`(纯)从 getprop + init_boot 探测得出 `bootloaderLocked`/`slotSuffix`/`hasInitBoot` 与目标 `bootPartition`(init_boot vs boot);`collectRootProfile()` 负责 adb 往返。测见 `profile.test.ts`。
 2. ✅ **RecipeEngine**(`recipes.ts`):`scoreRecipe`/`matchRecipe`(纯)按特异性评分(精确 codename > 品牌级),present criterion 不符即判 0;内置 Pixel + 小米配方。测见 `recipes.test.ts`(优先级、不区分大小写、disqualify)。
 3. ✅ **状态机**(`orchestrator.ts`):`runRoot()` 走 PREFLIGHT→UNLOCK→ACQUIRE→PATCH→BACKUP→FLASH→VERIFY,破坏性阶段 `confirm` 门控、失败进 RECOVER(刷回原始 boot)、`completed[]` 断点续跑;所有副作用经注入的 `RootCapabilities`/`RootVault`。测见 `orchestrator.test.ts`(成功/跳过解锁/取消门控/无配方失败/刷写失败回滚/断点恢复,全用 mock)。
-4. ◐ **能力原语**:`FastbootService`(`fastboot.ts`,getvar/flash/unlock/reboot,thin IO wrapper)已建;**Magisk 修补 + boot 镜像获取(见 10.5)尚未接入**,故执行链尚未对接 UI 按钮。
+4. ◐ **能力原语 + 执行链**:`FastbootService`(getvar/flash/unlock/reboot)+ `createRootCapabilities`(`capabilities.ts`)装配真实能力:`acquireStockBoot` 串起 firmwareIndex→`download`→`extract`→`verify`→`cache`;`verifyRoot` 走 `su -c id`;`RootRunner`(`runner.ts`)把状态机的 `confirm`/`onProgress` 桥到 IPC——破坏性阶段在 UI 弹窗逐步确认(`PendingConfirms` 已测),进度实时回传,`AdvancedTab` 提供「执行 Root(高风险)」按钮。**诚实限制**:`BUILTIN_FIRMWARE` 为空、`MagiskService.patchBoot` 未做主机端自动修补(抛出指引用设备 Magisk App),故 stock 机上流程会在「获取镜像/修补」阶段**安全中止,不会刷写**;真机端到端待 Magisk + 固件源接入。
 5. ✅ **SafetyVault**(`vault.ts`):`vault/<serial>/<ts>/` 存原始/补丁 boot + `state.json` 断点 + 日志;`safeSegment` 防路径穿越。测见 `vault.test.ts`。
 6. ✅ **强约束 + 评估 UI**:`buildRootPlan()`(`plan.ts`,纯)汇总配方/阶段清单/风险警告;`AdvancedTab` 的 Root 向导面板**只读**展示机型/分区/锁状态 + 分阶段计划 + 配方要点。禁止自动 `flashing lock`(状态机里无此动作)。测见 `plan.test.ts`。
 
-> **现状**:评估只读 + 状态机(mock 全测)已就绪。**待接入即可执行**:Magisk 修补能力 + boot 镜像流水线(10.5)+ 真机校验 `verifyRoot`;接好后把 `RootCapabilities` 实例喂给 `runRoot` 并加执行型 IPC/确认 UI 即可开放执行。
+> **现状**:评估 + 状态机 + 执行桥已接入并可从 UI 触发(分阶段确认 + 进度 + 回滚)。**剩余**:主机端 Magisk 自动修补(magiskboot)、填充固件源数据、真机端到端验证。
 
-### 10.5 boot 镜像获取流水线(Root 前置)
-已就绪:payload manifest 解析(全量/增量判定 + 分区列表)。待补:
-1. **Extractor 流水线**:`probe/extract` 接口 + zip / payload / tar+lz4 插件,递归拆容器
-2. **payload 单分区抽取**:打包 `payload-dumper-go` 二进制,`-p boot/init_boot`
-3. **固件索引**:`fingerprint → 来源/URL/sha256`,Pixel 官方源优先;断点续传下载器
-4. **校验**:SHA-256 + fingerprint 逐字段比对 + boot 魔数 `ANDROID!`
-5. **内容寻址缓存**:`cache/blobs/<sha>`,sqlite 索引,抽出的镜像长留
-6. 测试:用小样本 payload/zip 验证抽取与增量拦截(已有 manifest 测试为基础)
+### 10.5 boot 镜像获取流水线(Root 前置) — ◐ 引擎+检查已建成
+
+代码在 `src/main/boot/*`,纯核心全测;真正 IO 的插件/下载器待接。已落地:
+
+1. ✅ **容器探测**(`probe.ts`):`detectContainer()`(纯)按魔数识别 zip/payload(CrAU)/gzip/xz/lz4/tar(偏移 257 `ustar`)/sparse/bootimg(`ANDROID!`)。测见 `probe.test.ts`。
+2. ✅ **递归 Extractor + 真实插件**(`extract.ts`/`plugins.ts`/`unzip.ts`):`extractBootImages()` 探测→选插件 `expand`→递归,带**深度护栏**(防 zip 炸弹)、按基名命中 `boot`/`init_boot`;`ExtractNode` 支持文件背书(head + 惰性 `read()`)以免大文件入内存。真实插件:**zip**(纯 `unzip.ts`,node `zlib.inflateRaw`,支持 store/deflate)、**gzip**(`zlib.gunzip`)均已测;**payload**(`payload-dumper-go -p boot,init_boot`)为 thin IO。测见 `extract.test.ts`(内存假插件:zip→payload→boot、深度上限、未知叶忽略)、`plugins.test.ts`(构造真 zip 读取 store/deflate、gzip 往返)。
+3. ✅ **校验**(`verify.ts`):`verifyImage()`(纯)SHA-256 + boot 魔数;`sha256Hex`。测见 `verify.test.ts`。
+4. ✅ **固件索引**(`firmwareIndex.ts`):`matchFirmware()`(纯)按 codename 过滤、精确 fingerprint 优先、官方源(Google)排前。测见 `firmwareIndex.test.ts`。
+5. ✅ **断点续传下载器**(`download.ts`):`rangeHeader()`(纯,已测)按已下字节算 Range;`downloadWithResume` 处理 206/200、追加写。
+6. ✅ **内容寻址缓存**(`cache.ts`):`blobPath()`(纯)`cache/blobs/<sha[0:2]>/<sha>`;`ContentCache` 去重存取(JSON 级,sqlite 索引为后续可选)。测见 `cache.test.ts`。
+7. ✅ **本地检查 UI**:`boot.inspect` IPC + `AdvancedTab` 的「Boot 镜像检查」面板(类型/是否 boot/大小/SHA-256)。
+
+**待补**:随包 `payload-dumper-go` 二进制、lz4/tar 插件、固件源数据填充。
 
 ### 10.6 打包 / 签名 / 自动更新(M6) — ◐ 骨架已建成
 

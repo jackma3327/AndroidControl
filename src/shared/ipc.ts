@@ -14,11 +14,18 @@ import type {
   DeviceInfo,
   DeviceSummary,
   FileEntry,
+  BootInspection,
+  ColorSpec,
   Macro,
   MacroSummary,
+  RootConfirmRequest,
+  RootPhaseState,
   RootPlan,
+  RootRunResult,
   TermuxDeploySpec,
   TermuxStep,
+  VisionMatch,
+  VisionPoint,
   ScrcpyControl,
   ScrcpyMeta,
   ScrcpyStartOptions,
@@ -52,12 +59,19 @@ export const IpcChannel = {
   AutomationDelete: "automation:delete",
   TermuxDeploy: "termux:deploy",
   RootPlan: "root:plan",
+  BootInspect: "boot:inspect",
+  VisionFindColor: "vision:findColor",
+  VisionFindImage: "vision:findImage",
+  RootExecute: "root:execute",
+  RootConfirmRespond: "root:confirm-respond",
   // Events (main -> renderer)
   EvtDevicesChanged: "evt:devices-changed",
   EvtScrcpyPacket: "evt:scrcpy-packet",
   EvtScrcpyClosed: "evt:scrcpy-closed",
   EvtTasksChanged: "evt:tasks-changed",
   EvtTermuxProgress: "evt:termux-progress",
+  EvtRootProgress: "evt:root-progress",
+  EvtRootConfirm: "evt:root-confirm",
 } as const;
 
 /**
@@ -128,5 +142,23 @@ export interface ControlApi {
   root: {
     /** Profile the device + match a recipe → read-only plan, recipe, warnings. */
     plan(serial: string): Promise<RootPlan>;
+    /** Execute the gated root state machine; resolves with the final result. */
+    execute(serial: string): Promise<RootRunResult>;
+    /** Answer a destructive-phase confirmation prompt. */
+    respondConfirm(id: string, ok: boolean): void;
+    /** Subscribe to phase progress during an execution; returns unsubscribe. */
+    onProgress(cb: (phases: RootPhaseState[]) => void): () => void;
+    /** Subscribe to confirmation prompts; returns unsubscribe. */
+    onConfirm(cb: (req: RootConfirmRequest) => void): () => void;
+  };
+  boot: {
+    /** Inspect a local firmware/boot file: kind, boot magic, size, sha256. */
+    inspect(filePath: string): Promise<BootInspection>;
+  };
+  vision: {
+    /** Locate the first on-screen pixel matching a color. */
+    findColor(serial: string, spec: ColorSpec): Promise<VisionPoint | null>;
+    /** Locate a PNG template on screen (best match ≥ threshold, else null). */
+    findImage(serial: string, templatePath: string, threshold?: number): Promise<VisionMatch | null>;
   };
 }

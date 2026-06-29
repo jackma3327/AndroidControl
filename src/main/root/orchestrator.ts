@@ -20,8 +20,11 @@ import type {
   RootPhaseState,
   RootProfile,
   RootRecipe,
+  RootRunResult,
 } from "../../shared/types.js";
 import type { RootVault } from "./vault.js";
+
+export type { RootRunResult };
 
 /** All side effects the machine can perform, injected for testability. */
 export interface RootCapabilities {
@@ -48,11 +51,6 @@ export interface RootRunOptions {
   confirm: (phase: RootPhase) => Promise<boolean>;
   /** Called with the full phase list on every transition. */
   onProgress?: (phases: RootPhaseState[]) => void;
-}
-
-export interface RootRunResult {
-  outcome: "done" | "failed" | "recovered";
-  phases: RootPhaseState[];
 }
 
 interface PhaseDef {

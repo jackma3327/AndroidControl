@@ -65,6 +65,30 @@ export class AdbClient {
     return spawn(this.adbPath, args, { windowsHide: true });
   }
 
+  /**
+   * Run adb and capture raw stdout *bytes* — for binary output like
+   * `exec-out screencap`, where the string-based exec would corrupt the data.
+   */
+  execBinary(args: string[], timeoutMs = 30_000): Promise<Buffer> {
+    return new Promise((resolve, reject) => {
+      const child = spawn(this.adbPath, args, { windowsHide: true });
+      const chunks: Buffer[] = [];
+      const timer = setTimeout(() => {
+        child.kill();
+        reject(new Error("adb timed out"));
+      }, timeoutMs);
+      child.stdout.on("data", (c: Buffer) => chunks.push(c));
+      child.on("error", (e) => {
+        clearTimeout(timer);
+        reject((e as NodeJS.ErrnoException).code === "ENOENT" ? new AdbNotFoundError(this.adbPath) : e);
+      });
+      child.on("close", () => {
+        clearTimeout(timer);
+        resolve(Buffer.concat(chunks));
+      });
+    });
+  }
+
   async status(): Promise<AdbStatus> {
     try {
       const res = await this.exec(["version"], { timeoutMs: 5_000 });

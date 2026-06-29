@@ -9,6 +9,8 @@ import { IpcChannel, type ControlApi } from "../shared/ipc.js";
 import type {
   BatchTask,
   DeviceSummary,
+  RootConfirmRequest,
+  RootPhaseState,
   ScrcpyVideoPacket,
   TermuxStep,
 } from "../shared/types.js";
@@ -91,6 +93,26 @@ const api: ControlApi = {
   },
   root: {
     plan: (serial) => ipcRenderer.invoke(IpcChannel.RootPlan, serial),
+    execute: (serial) => ipcRenderer.invoke(IpcChannel.RootExecute, serial),
+    respondConfirm: (id, ok) => ipcRenderer.send(IpcChannel.RootConfirmRespond, id, ok),
+    onProgress: (cb) => {
+      const listener = (_e: unknown, phases: RootPhaseState[]) => cb(phases);
+      ipcRenderer.on(IpcChannel.EvtRootProgress, listener);
+      return () => ipcRenderer.removeListener(IpcChannel.EvtRootProgress, listener);
+    },
+    onConfirm: (cb) => {
+      const listener = (_e: unknown, req: RootConfirmRequest) => cb(req);
+      ipcRenderer.on(IpcChannel.EvtRootConfirm, listener);
+      return () => ipcRenderer.removeListener(IpcChannel.EvtRootConfirm, listener);
+    },
+  },
+  boot: {
+    inspect: (filePath) => ipcRenderer.invoke(IpcChannel.BootInspect, filePath),
+  },
+  vision: {
+    findColor: (serial, spec) => ipcRenderer.invoke(IpcChannel.VisionFindColor, serial, spec),
+    findImage: (serial, templatePath, threshold) =>
+      ipcRenderer.invoke(IpcChannel.VisionFindImage, serial, templatePath, threshold),
   },
 };
 

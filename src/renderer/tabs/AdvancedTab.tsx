@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
 import type { PayloadManifest } from "../../main/services/payload/types.js";
-import type { RootPhaseState, RootPlan, TermuxStep } from "../../shared/types.js";
+import type { BootInspection, RootPhaseState, RootPlan, TermuxStep } from "../../shared/types.js";
 import { formatBytes } from "../format.js";
 
 export function AdvancedTab({ serial }: { serial: string }) {
@@ -12,22 +12,209 @@ export function AdvancedTab({ serial }: { serial: string }) {
         本工具绝不自动锁回 Bootloader。
       </div>
       <RootWizard serial={serial} />
+      <VisionPanel serial={serial} />
       <TermuxDeployPanel serial={serial} />
+      <BootInspector />
       <PayloadInspector />
       <ShellRunner serial={serial} />
     </div>
   );
 }
 
+/** Parse "#rrggbb" or "r,g,b" into a ColorSpec channel triple. */
+function parseColor(input: string): { r: number; g: number; b: number } | null {
+  const hex = /^#?([0-9a-f]{6})$/i.exec(input.trim());
+  if (hex) {
+    const n = parseInt(hex[1]!, 16);
+    return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+  }
+  const parts = input.split(",").map((s) => Number(s.trim()));
+  if (parts.length === 3 && parts.every((v) => Number.isFinite(v) && v >= 0 && v <= 255)) {
+    return { r: parts[0]!, g: parts[1]!, b: parts[2]! };
+  }
+  return null;
+}
+
+function VisionPanel({ serial }: { serial: string }) {
+  const [color, setColor] = useState("#ff0000");
+  const [tolerance, setTolerance] = useState(16);
+  const [template, setTemplate] = useState("");
+  const [threshold, setThreshold] = useState(0.9);
+  const [result, setResult] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const run = async (fn: () => Promise<string>) => {
+    setBusy(true);
+    setError(null);
+    setResult(null);
+    try {
+      setResult(await fn());
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const findColor = () =>
+    run(async () => {
+      const c = parseColor(color);
+      if (!c) throw new Error("颜色格式应为 #rrggbb 或 r,g,b");
+      const p = await window.api.vision.findColor(serial, { ...c, tolerance });
+      return p ? `找到颜色 @ (${p.x}, ${p.y})` : "未找到该颜色";
+    });
+
+  const findImage = () =>
+    run(async () => {
+      const m = await window.api.vision.findImage(serial, template.trim(), threshold);
+      return m
+        ? `找到图像 @ (${m.x}, ${m.y}) 中心 (${m.x + Math.round(m.width / 2)}, ${
+            m.y + Math.round(m.height / 2)
+          }) 相似度 ${m.score.toFixed(3)}`
+        : "未达到阈值,未找到图像";
+    });
+
+  return (
+    <section className="panel">
+      <h3>找图找色</h3>
+      <p className="muted small">
+        对设备当前屏幕(原始 <code>screencap</code> RGBA)做纯像素匹配:按容差找色、
+        按 SAD 相似度找 PNG 模板。返回的坐标为设备像素,可配合脚本点按。
+      </p>
+      <div className="toolbar">
+        <input
+          className="path-input vision-color"
+          placeholder="#rrggbb 或 r,g,b"
+          value={color}
+          onChange={(e) => setColor(e.target.value)}
+        />
+        <label className="termux-wait">
+          容差
+          <input type="number" min={0} max={255} value={tolerance} onChange={(e) => setTolerance(Number(e.target.value) || 0)} />
+        </label>
+        <button onClick={findColor} disabled={busy}>
+          找色
+        </button>
+      </div>
+      <div className="toolbar">
+        <input
+          className="path-input"
+          placeholder="模板 PNG 的本地绝对路径"
+          value={template}
+          onChange={(e) => setTemplate(e.target.value)}
+        />
+        <label className="termux-wait">
+          阈值
+          <input type="number" min={0} max={1} step={0.05} value={threshold} onChange={(e) => setThreshold(Number(e.target.value) || 0)} />
+        </label>
+        <button onClick={findImage} disabled={!template.trim() || busy}>
+          找图
+        </button>
+      </div>
+
+      {error && <div className="notice error">{error}</div>}
+      {result && <div className="notice">{result}</div>}
+    </section>
+  );
+}
+
+const KIND_LABEL: Record<string, string> = {
+  zip: "ZIP / 工厂包",
+  payload: "OTA payload.bin",
+  gzip: "gzip",
+  xz: "xz",
+  lz4: "lz4",
+  tar: "tar",
+  sparse: "Android sparse",
+  bootimg: "boot 镜像",
+  unknown: "未知",
+};
+
+function BootInspector() {
+  const [path, setPath] = useState("");
+  const [info, setInfo] = useState<BootInspection | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const inspect = async () => {
+    setBusy(true);
+    setError(null);
+    setInfo(null);
+    try {
+      setInfo(await window.api.boot.inspect(path.trim()));
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="panel">
+      <h3>Boot 镜像检查</h3>
+      <p className="muted small">
+        识别本地固件/镜像文件的容器类型(ZIP / payload / lz4…)、是否为原始 boot 镜像
+        (ANDROID! 魔数),并计算 SHA-256 用于与固件源核对。
+      </p>
+      <div className="toolbar">
+        <input
+          className="path-input"
+          placeholder="固件或 boot 镜像的本地绝对路径"
+          value={path}
+          onChange={(e) => setPath(e.target.value)}
+        />
+        <button onClick={inspect} disabled={!path.trim() || busy}>
+          {busy ? "检查中…" : "检查"}
+        </button>
+      </div>
+
+      {error && <div className="notice error">{error}</div>}
+
+      {info && (
+        <div className="root-facts mono small">
+          <span>类型:{KIND_LABEL[info.kind] ?? info.kind}</span>
+          <span>boot 镜像:{info.isBootImage ? "是" : "否"}</span>
+          <span>大小:{formatBytes(info.size)}</span>
+          <span>SHA-256:{info.sha256}</span>
+        </div>
+      )}
+    </section>
+  );
+}
+
+const CONFIRM_TEXT: Partial<Record<string, string>> = {
+  unlock: "解锁 Bootloader 会清空设备全部数据(恢复出厂)。确定继续?",
+  flash: "即将刷入修补后的 boot 镜像。确定继续?",
+};
+
 function RootWizard({ serial }: { serial: string }) {
   const [plan, setPlan] = useState<RootPlan | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [executing, setExecuting] = useState(false);
+  const [execPhases, setExecPhases] = useState<RootPhaseState[] | null>(null);
+  const [outcome, setOutcome] = useState<string | null>(null);
+
+  // Stream live phase progress + answer destructive-phase confirm prompts.
+  useEffect(() => {
+    const offProgress = window.api.root.onProgress(setExecPhases);
+    const offConfirm = window.api.root.onConfirm((req) => {
+      const msg = CONFIRM_TEXT[req.phase] ?? `确定执行阶段「${req.phase}」?`;
+      window.api.root.respondConfirm(req.id, window.confirm(msg));
+    });
+    return () => {
+      offProgress();
+      offConfirm();
+    };
+  }, []);
 
   const assess = async () => {
     setBusy(true);
     setError(null);
     setPlan(null);
+    setExecPhases(null);
+    setOutcome(null);
     try {
       setPlan(await window.api.root.plan(serial));
     } catch (e: unknown) {
@@ -37,17 +224,42 @@ function RootWizard({ serial }: { serial: string }) {
     }
   };
 
+  const execute = async () => {
+    if (!window.confirm("Root 为高风险操作,可能变砖、清空数据、失去保修。确认开始?")) return;
+    setExecuting(true);
+    setError(null);
+    setOutcome(null);
+    setExecPhases(null);
+    try {
+      const res = await window.api.root.execute(serial);
+      setExecPhases(res.phases);
+      setOutcome(
+        res.outcome === "done"
+          ? "✅ 完成:设备已 Root"
+          : res.outcome === "recovered"
+            ? "↩️ 失败已回滚:已刷回原始 boot"
+            : "❌ 失败(详见各阶段)",
+      );
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setExecuting(false);
+    }
+  };
+
   const p = plan?.profile;
+  const phases = execPhases ?? plan?.phases ?? [];
 
   return (
     <section className="panel">
-      <h3>Root 向导(评估)</h3>
+      <h3>Root 向导</h3>
       <p className="muted small">
-        检测机型/分区/锁状态并匹配配方,列出分阶段计划与风险。<strong>当前为只读评估</strong>:
-        破坏性执行(解锁/刷写)的能力原语与 boot 镜像流水线将在后续里程碑接入后开放。
+        检测机型/分区/锁状态并匹配配方,列出分阶段计划与风险。执行为<strong>分阶段确认</strong>的状态机,
+        破坏性步骤逐步弹窗确认,失败自动回滚原始 boot。<strong>注意</strong>:Magisk 修补与固件源尚未配置时,
+        流程会在「获取镜像/修补」阶段安全中止(不会刷写)。
       </p>
       <div className="toolbar">
-        <button onClick={assess} disabled={busy}>
+        <button onClick={assess} disabled={busy || executing}>
           {busy ? "检测中…" : "检测设备并生成计划"}
         </button>
         {plan?.recipe && <span className="badge ok">配方:{plan.recipe.label}</span>}
@@ -77,10 +289,19 @@ function RootWizard({ serial }: { serial: string }) {
           )}
 
           <ol className="root-phases">
-            {plan!.phases.map((ph) => (
+            {phases.map((ph) => (
               <RootPhaseRow key={ph.phase} phase={ph} />
             ))}
           </ol>
+
+          {plan!.recipe && (
+            <div className="toolbar">
+              <button className="root-exec-btn" onClick={execute} disabled={executing}>
+                {executing ? "执行中…" : "执行 Root(高风险)"}
+              </button>
+              {outcome && <span className="root-outcome">{outcome}</span>}
+            </div>
+          )}
 
           {plan!.recipe && (
             <div className="root-notes">
@@ -98,12 +319,23 @@ function RootWizard({ serial }: { serial: string }) {
   );
 }
 
+const STATUS_ICON: Record<RootPhaseState["status"], string> = {
+  pending: "",
+  running: "⏳",
+  success: "✓",
+  error: "✗",
+  skipped: "—",
+  "awaiting-confirm": "❓",
+};
+
 function RootPhaseRow({ phase }: { phase: RootPhaseState }) {
   return (
-    <li className="root-phase">
+    <li className={`root-phase ${phase.status}`}>
       <span className="root-phase-idx">{phaseIndex(phase.phase)}</span>
       <span className="root-phase-label">{phase.label}</span>
+      {phase.detail && <span className="root-phase-detail mono small">{phase.detail}</span>}
       {phase.destructive && <span className="badge bad">破坏性</span>}
+      <span className="root-phase-status">{STATUS_ICON[phase.status]}</span>
     </li>
   );
 }

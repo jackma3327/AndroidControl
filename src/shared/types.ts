@@ -225,6 +225,45 @@ export interface Macro {
   events: MacroEvent[];
 }
 
+// --- Vision: find image / find color (M4) ---------------------------------
+
+/** A target color to locate on screen (sRGB 0-255). */
+export interface ColorSpec {
+  r: number;
+  g: number;
+  b: number;
+  /** Per-channel absolute tolerance (0 = exact). */
+  tolerance?: number;
+}
+
+/** A located point in device pixels. */
+export interface VisionPoint {
+  x: number;
+  y: number;
+}
+
+/** A located template region in device pixels + similarity score (0..1). */
+export interface VisionMatch {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  score: number;
+}
+
+// --- Boot-image pipeline (10.5) -------------------------------------------
+
+/** Result of inspecting a local firmware/boot file. */
+export interface BootInspection {
+  path: string;
+  size: number;
+  /** Detected container/image kind (zip/payload/bootimg/…); see boot/probe.ts. */
+  kind: string;
+  /** True if the file itself is a raw boot image (ANDROID! magic). */
+  isBootImage: boolean;
+  sha256: string;
+}
+
 // --- Root wizard (L4) -----------------------------------------------------
 
 /** Root-relevant device facts gathered before any destructive action. */
@@ -309,6 +348,19 @@ export interface RootPlan {
   recipe?: RootRecipe;
   phases: RootPhaseState[];
   warnings: string[];
+}
+
+export type RootRunOutcome = "done" | "failed" | "recovered";
+
+export interface RootRunResult {
+  outcome: RootRunOutcome;
+  phases: RootPhaseState[];
+}
+
+/** A pending confirmation prompt for a destructive phase, awaiting the user. */
+export interface RootConfirmRequest {
+  id: string;
+  phase: RootPhase;
 }
 
 // --- Termux one-tap deploy (automation) ----------------------------------
