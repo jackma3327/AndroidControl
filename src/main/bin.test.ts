@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { resolveBinary } from "./bin.js";
+import { resolveBinary, resolveServerJarPath } from "./bin.js";
 
 describe("resolveBinary", () => {
   it("prefers an explicit env override over everything", () => {
@@ -28,5 +28,17 @@ describe("resolveBinary", () => {
 
   it("ignores a blank override", () => {
     expect(resolveBinary("adb", { override: "   " })).toBe("adb");
+  });
+});
+
+describe("resolveServerJarPath", () => {
+  it("falls back to the dev resource server when Electron resources do not include one", () => {
+    expect(
+      resolveServerJarPath({
+        bundledDir: "/electron/resources/bin",
+        devDir: "/repo/resources/bin/mac",
+        exists: (p) => p === "/repo/resources/bin/mac/scrcpy-server",
+      }),
+    ).toBe("/repo/resources/bin/mac/scrcpy-server");
   });
 });

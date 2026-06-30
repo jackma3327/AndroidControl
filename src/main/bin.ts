@@ -23,6 +23,13 @@ export interface BinResolveOptions {
   exists?: (p: string) => boolean;
 }
 
+export interface ServerJarResolveOptions {
+  override?: string | undefined;
+  bundledDir?: string | undefined;
+  devDir?: string | undefined;
+  exists?: (p: string) => boolean;
+}
+
 /** Resolve an executable name to a concrete path by the precedence above. Pure. */
 export function resolveBinary(name: string, opts: BinResolveOptions = {}): string {
   const override = opts.override?.trim();
@@ -49,6 +56,25 @@ export function bundledBinDir(): string | undefined {
   return resources ? path.join(resources, "bin") : undefined;
 }
 
+const OS_BIN_DIR: Partial<Record<NodeJS.Platform, string>> = {
+  darwin: "mac",
+  win32: "win",
+  linux: "linux",
+};
+
+/**
+ * In dev (unpackaged) the per-platform binaries live in the repo at
+ * `resources/bin/<os>/` (the same layout electron-builder flattens into the
+ * packaged `resources/bin`). Returns undefined when packaged — that path is
+ * covered by bundledBinDir — or on an unknown platform.
+ */
+export function devBinDir(): string | undefined {
+  const proc = process as NodeJS.Process & { defaultApp?: boolean; resourcesPath?: string };
+  if (proc.resourcesPath && !proc.defaultApp) return undefined; // packaged → bundledBinDir handles it
+  const osDir = OS_BIN_DIR[process.platform];
+  return osDir ? path.join(process.cwd(), "resources", "bin", osDir) : undefined;
+}
+
 export function resolveAdbPath(): string {
   return resolveBinary("adb", {
     override: process.env["ANDROIDCONTROL_ADB"],
@@ -63,17 +89,27 @@ export function resolveFastbootPath(): string {
   });
 }
 
+export function resolveServerJarPath(opts: ServerJarResolveOptions = {}): string | undefined {
+  const override = opts.override?.trim();
+  if (override) return override;
+
+  const exists = opts.exists ?? existsSync;
+  for (const dir of [opts.bundledDir, opts.devDir]) {
+    if (!dir) continue;
+    const candidate = path.join(dir, "scrcpy-server");
+    if (exists(candidate)) return candidate;
+  }
+  return undefined;
+}
+
 /**
  * The scrcpy-server jar: env override first, then the bundled file. Returns
  * undefined if neither is available (caller raises a configuration error).
  */
 export function resolveServerJar(): string | undefined {
-  const override = process.env["SCRCPY_SERVER_JAR"]?.trim();
-  if (override) return override;
-  const dir = bundledBinDir();
-  if (dir) {
-    const candidate = path.join(dir, "scrcpy-server");
-    if (existsSync(candidate)) return candidate;
-  }
-  return undefined;
+  return resolveServerJarPath({
+    override: process.env["SCRCPY_SERVER_JAR"],
+    bundledDir: bundledBinDir(),
+    devDir: devBinDir(),
+  });
 }

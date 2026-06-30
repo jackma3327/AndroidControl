@@ -9,6 +9,8 @@ import { IpcChannel, type ControlApi } from "../shared/ipc.js";
 import type {
   BatchTask,
   DeviceSummary,
+  DownloadDone,
+  DownloadProgress,
   RootConfirmRequest,
   RootPhaseState,
   ScrcpyVideoPacket,
@@ -19,9 +21,14 @@ const api: ControlApi = {
   adb: {
     status: () => ipcRenderer.invoke(IpcChannel.AdbStatus),
   },
+  deps: {
+    check: () => ipcRenderer.invoke(IpcChannel.DepsCheck),
+  },
   devices: {
     list: () => ipcRenderer.invoke(IpcChannel.DevicesList),
     info: (serial) => ipcRenderer.invoke(IpcChannel.DeviceInfo, serial),
+    cpu: (serial) => ipcRenderer.invoke(IpcChannel.DeviceCpu, serial),
+    reboot: (serial, target) => ipcRenderer.invoke(IpcChannel.DeviceReboot, serial, target),
     onChanged: (cb) => {
       const listener = (_e: unknown, devices: DeviceSummary[]) => cb(devices);
       ipcRenderer.on(IpcChannel.EvtDevicesChanged, listener);
@@ -42,6 +49,25 @@ const api: ControlApi = {
       ipcRenderer.invoke(IpcChannel.AppsInstall, serial, apkPath),
     uninstall: (serial, packageName) =>
       ipcRenderer.invoke(IpcChannel.AppsUninstall, serial, packageName),
+  },
+  dialog: {
+    openApk: () => ipcRenderer.invoke(IpcChannel.DialogOpenApk),
+    openFile: (opts) => ipcRenderer.invoke(IpcChannel.DialogOpenFile, opts),
+    saveFile: (opts) => ipcRenderer.invoke(IpcChannel.DialogSaveFile, opts),
+  },
+  download: {
+    start: (url, dest) => ipcRenderer.invoke(IpcChannel.DownloadStart, url, dest),
+    cancel: (id) => ipcRenderer.send(IpcChannel.DownloadCancel, id),
+    onProgress: (cb) => {
+      const listener = (_e: unknown, p: DownloadProgress) => cb(p);
+      ipcRenderer.on(IpcChannel.EvtDownloadProgress, listener);
+      return () => ipcRenderer.removeListener(IpcChannel.EvtDownloadProgress, listener);
+    },
+    onDone: (cb) => {
+      const listener = (_e: unknown, d: DownloadDone) => cb(d);
+      ipcRenderer.on(IpcChannel.EvtDownloadDone, listener);
+      return () => ipcRenderer.removeListener(IpcChannel.EvtDownloadDone, listener);
+    },
   },
   shell: {
     exec: (serial, command) => ipcRenderer.invoke(IpcChannel.ShellExec, serial, command),
@@ -90,6 +116,18 @@ const api: ControlApi = {
       ipcRenderer.on(IpcChannel.EvtTermuxProgress, listener);
       return () => ipcRenderer.removeListener(IpcChannel.EvtTermuxProgress, listener);
     },
+    run: (spec) => ipcRenderer.invoke(IpcChannel.TermuxRun, spec),
+    onRunProgress: (cb) => {
+      const listener = (_e: unknown, steps: TermuxStep[]) => cb(steps);
+      ipcRenderer.on(IpcChannel.EvtTermuxRunProgress, listener);
+      return () => ipcRenderer.removeListener(IpcChannel.EvtTermuxRunProgress, listener);
+    },
+    scripts: {
+      list: () => ipcRenderer.invoke(IpcChannel.TermuxScriptsList),
+      load: (name) => ipcRenderer.invoke(IpcChannel.TermuxScriptLoad, name),
+      save: (name, content) => ipcRenderer.invoke(IpcChannel.TermuxScriptSave, name, content),
+      remove: (name) => ipcRenderer.invoke(IpcChannel.TermuxScriptDelete, name),
+    },
   },
   root: {
     plan: (serial) => ipcRenderer.invoke(IpcChannel.RootPlan, serial),
@@ -113,6 +151,31 @@ const api: ControlApi = {
     findColor: (serial, spec) => ipcRenderer.invoke(IpcChannel.VisionFindColor, serial, spec),
     findImage: (serial, templatePath, threshold) =>
       ipcRenderer.invoke(IpcChannel.VisionFindImage, serial, templatePath, threshold),
+  },
+  flash: {
+    fastbootDevices: () => ipcRenderer.invoke(IpcChannel.FlashFastbootDevices),
+    flash: (serial, partition, imagePath) =>
+      ipcRenderer.invoke(IpcChannel.FlashFlash, serial, partition, imagePath),
+    erase: (serial, partition) => ipcRenderer.invoke(IpcChannel.FlashErase, serial, partition),
+    format: (serial, partition) => ipcRenderer.invoke(IpcChannel.FlashFormat, serial, partition),
+    reboot: (serial, target) => ipcRenderer.invoke(IpcChannel.FlashReboot, serial, target),
+    sideload: (serial, zipPath) => ipcRenderer.invoke(IpcChannel.FlashSideload, serial, zipPath),
+    extract: (serial, partition, localPath) =>
+      ipcRenderer.invoke(IpcChannel.FlashExtract, serial, partition, localPath),
+  },
+  modules: {
+    list: (serial) => ipcRenderer.invoke(IpcChannel.ModulesList, serial),
+    setEnabled: (serial, id, enabled) =>
+      ipcRenderer.invoke(IpcChannel.ModulesSetEnabled, serial, id, enabled),
+    setRemoval: (serial, id, remove) =>
+      ipcRenderer.invoke(IpcChannel.ModulesSetRemoval, serial, id, remove),
+    install: (serial, solution, localZip) =>
+      ipcRenderer.invoke(IpcChannel.ModulesInstall, serial, solution, localZip),
+  },
+  ai: {
+    getConfig: () => ipcRenderer.invoke(IpcChannel.AiConfigGet),
+    setConfig: (config) => ipcRenderer.invoke(IpcChannel.AiConfigSet, config),
+    step: (req) => ipcRenderer.invoke(IpcChannel.AiStep, req),
   },
 };
 

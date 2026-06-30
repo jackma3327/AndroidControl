@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import type { TermuxDeploySpec } from "../../shared/types.js";
+import type { TermuxDeploySpec, TermuxRunSpec } from "../../shared/types.js";
 import {
   DEFAULT_PACKAGE,
+  DEFAULT_RUN_WAIT_SEC,
   REMOTE_SCRIPT,
   buildPlan,
+  buildRunPlan,
   injectLine,
   launchCommand,
   normalizeScript,
@@ -55,6 +57,29 @@ describe("buildPlan", () => {
   it("reflects the configured bootstrap wait in the wait label", () => {
     const plan = buildPlan(spec({ launchWaitSec: 90 }));
     expect(plan.find((s) => s.id === "wait")!.label).toContain("90s");
+  });
+});
+
+describe("buildRunPlan", () => {
+  const runSpec = (over: Partial<TermuxRunSpec> = {}): TermuxRunSpec => ({
+    serial: "abc",
+    script: "echo hi",
+    ...over,
+  });
+
+  it("omits the install step the deploy plan has", () => {
+    const plan = buildRunPlan(runSpec());
+    expect(plan.map((s) => s.id)).toEqual(["push", "chmod", "launch", "wait", "inject"]);
+    expect(plan.every((s) => s.status === "pending")).toBe(true);
+  });
+
+  it("defaults the wait to DEFAULT_RUN_WAIT_SEC and honors overrides", () => {
+    expect(buildRunPlan(runSpec()).find((s) => s.id === "wait")!.label).toContain(
+      `${DEFAULT_RUN_WAIT_SEC}s`,
+    );
+    expect(buildRunPlan(runSpec({ launchWaitSec: 12 })).find((s) => s.id === "wait")!.label).toContain(
+      "12s",
+    );
   });
 });
 

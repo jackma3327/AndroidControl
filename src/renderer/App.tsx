@@ -5,16 +5,37 @@ import { InfoTab } from "./tabs/InfoTab.js";
 import { FilesTab } from "./tabs/FilesTab.js";
 import { AppsTab } from "./tabs/AppsTab.js";
 import { MirrorTab } from "./tabs/MirrorTab.js";
+import { DebugTab } from "./tabs/DebugTab.js";
+import { ModulesTab } from "./tabs/ModulesTab.js";
+import { DownloaderTab } from "./tabs/DownloaderTab.js";
+import { FlashTab } from "./tabs/FlashTab.js";
 import { AdvancedTab } from "./tabs/AdvancedTab.js";
 import { GroupTab } from "./tabs/GroupTab.js";
+import { TermuxTab } from "./tabs/TermuxTab.js";
+import { SettingsModal } from "./SettingsModal.js";
 
-type TabId = "info" | "mirror" | "files" | "apps" | "advanced";
+type TabId =
+  | "info"
+  | "mirror"
+  | "files"
+  | "apps"
+  | "debug"
+  | "modules"
+  | "downloader"
+  | "flash"
+  | "termux"
+  | "advanced";
 
 const TABS: { id: TabId; label: string }[] = [
   { id: "info", label: "信息" },
   { id: "mirror", label: "镜像" },
   { id: "files", label: "文件" },
   { id: "apps", label: "应用" },
+  { id: "debug", label: "设备调试" },
+  { id: "modules", label: "模块管理" },
+  { id: "downloader", label: "下载器" },
+  { id: "flash", label: "刷写" },
+  { id: "termux", label: "Termux" },
   { id: "advanced", label: "高级 / Root" },
 ];
 
@@ -24,6 +45,7 @@ export function App() {
   const [selected, setSelected] = useState<string | null>(null);
   const [tab, setTab] = useState<TabId>("info");
   const [view, setView] = useState<"device" | "group">("device");
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   useEffect(() => {
     void window.api.adb.status().then(setAdb);
@@ -57,7 +79,9 @@ export function App() {
         }}
         view={view}
         onView={setView}
+        onOpenSettings={() => setSettingsOpen(true)}
       />
+      {settingsOpen && <SettingsModal onClose={() => setSettingsOpen(false)} />}
       <main className="content">
         {!adb?.available && <AdbWarning adb={adb} />}
         {view === "group" ? (
@@ -79,6 +103,7 @@ function Sidebar({
   onSelect,
   view,
   onView,
+  onOpenSettings,
 }: {
   adb: AdbStatus | null;
   devices: DeviceSummary[];
@@ -86,6 +111,7 @@ function Sidebar({
   onSelect: (s: string) => void;
   view: "device" | "group";
   onView: (v: "device" | "group") => void;
+  onOpenSettings: () => void;
 }) {
   return (
     <aside className="sidebar">
@@ -120,6 +146,11 @@ function Sidebar({
         ))}
         {devices.length === 0 && <li className="device-empty">未检测到设备</li>}
       </ul>
+      <div className="sidebar-footer">
+        <button className="settings-btn" onClick={onOpenSettings}>
+          ⚙ 设置
+        </button>
+      </div>
     </aside>
   );
 }
@@ -157,10 +188,15 @@ function DevicePane({
             设备未授权:请在手机上勾选「始终允许此电脑调试」。
           </div>
         )}
-        {tab === "info" && <InfoTab serial={device.serial} />}
+        {tab === "info" && <InfoTab device={device} />}
         {tab === "mirror" && <MirrorTab serial={device.serial} enabled={usable} />}
         {tab === "files" && <FilesTab serial={device.serial} enabled={usable} />}
         {tab === "apps" && <AppsTab serial={device.serial} enabled={usable} />}
+        {tab === "debug" && <DebugTab serial={device.serial} enabled={usable} />}
+        {tab === "modules" && <ModulesTab serial={device.serial} enabled={usable} />}
+        {tab === "downloader" && <DownloaderTab serial={device.serial} />}
+        {tab === "flash" && <FlashTab serial={device.serial} />}
+        {tab === "termux" && <TermuxTab serial={device.serial} enabled={usable} />}
         {tab === "advanced" && <AdvancedTab serial={device.serial} />}
       </section>
     </>

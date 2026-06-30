@@ -65,6 +65,34 @@ export interface ScreenInfo {
   density?: number;
 }
 
+/** Per-core CPU frequency state, read from sysfs cpufreq. Values in kHz. */
+export interface CpuCore {
+  core: number;
+  curKhz?: number;
+  governor?: string;
+  minKhz?: number;
+  maxKhz?: number;
+  /** Frequencies the governor may scale to, ascending. */
+  availableKhz?: number[];
+}
+
+export interface CpuInfo {
+  cores: CpuCore[];
+}
+
+/**
+ * Targets for `adb reboot` — the power menu. "system" is a plain reboot;
+ * "poweroff" shuts the device down. The rest map to adb's reboot arguments.
+ */
+export type RebootTarget =
+  | "system"
+  | "bootloader" // Fastboot (bootloader)
+  | "fastbootd" // FastbootD (userspace fastboot)
+  | "recovery"
+  | "sideload"
+  | "edl" // Emergency Download (Qualcomm 9008)
+  | "poweroff";
+
 /** A remote file/dir entry from `adb shell ls`. */
 export interface FileEntry {
   name: string;
@@ -95,6 +123,31 @@ export interface AdbStatus {
   path: string;
   version?: string;
   error?: string;
+}
+
+// --- external dependency detection (settings) ----------------------------
+
+export type OsKey = "mac" | "win" | "linux" | "other";
+
+/** Detection result for one external binary the app shells out to. */
+export interface DependencyStatus {
+  id: "adb" | "fastboot" | "scrcpy-server";
+  label: string;
+  /** Core features break without it (vs. optional). */
+  required: boolean;
+  found: boolean;
+  /** Resolved path or bare command name being used. */
+  path?: string;
+  version?: string;
+  /** Error or a human note (e.g. version must match for scrcpy). */
+  detail?: string;
+  /** Per-OS install/setup guidance. */
+  install: Record<Exclude<OsKey, "other">, string>;
+}
+
+export interface DependencyReport {
+  os: OsKey;
+  deps: DependencyStatus[];
 }
 
 // --- batch task queue (group control) ------------------------------------
@@ -141,8 +194,12 @@ export interface ScrcpyStartOptions {
   maxSize?: number;
   /** Video bit rate in bits/sec. */
   videoBitRate?: number;
-  /** Frame rate cap. */
+  /** Frame rate cap; 0/undefined = unlimited. */
   maxFps?: number;
+  /** Keep the device awake while mirroring (scrcpy stay_awake). */
+  stayAwake?: boolean;
+  /** Lock capture orientation: 0/1/2/3 (×90°); -1/undefined = unlocked. */
+  lockOrientation?: number;
 }
 
 /** Negotiated stream parameters, returned once mirroring starts. */
@@ -387,6 +444,129 @@ export interface TermuxStep {
   label: string;
   status: TermuxStepStatus;
   detail?: string;
+}
+
+/**
+ * Run a script inside an already-installed Termux (no APK install). Same
+ * push → focus → wait → type-`bash` mechanism as the deploy, minus install.
+ */
+export interface TermuxRunSpec {
+  serial: string;
+  /** Package id; defaults to "com.termux". */
+  packageName?: string;
+  /** Shell script body to run (pushed, then bash-invoked). */
+  script: string;
+  /** Seconds to wait after focusing Termux before typing (refocus/bootstrap). */
+  launchWaitSec?: number;
+}
+
+/** A saved Termux script — metadata only, for listing. */
+export interface TermuxScriptSummary {
+  name: string;
+  updatedAt: number;
+}
+
+// --- AI agent: autonomous goal loop (OpenAI-compatible) ------------------
+
+/**
+ * Connection settings for the vision LLM that drives the agent. Any
+ * OpenAI-compatible chat endpoint works (official, local, or a relay);
+ * the model must accept image content. Persisted in userData.
+ */
+export interface AiConfig {
+  /** OpenAI-compatible base URL, e.g. https://api.openai.com/v1. */
+  baseUrl: string;
+  /** Bearer key. Stored in plaintext under userData — local desktop trust. */
+  apiKey: string;
+  /** Vision-capable model id, e.g. gpt-4o. */
+  model: string;
+  /** Safety cap on agent steps per run. Default 20. */
+  maxSteps: number;
+}
+
+/** One action the model can ask the agent to perform on the device. */
+export type AiAction =
+  | { type: "tap"; x: number; y: number }
+  | { type: "swipe"; x1: number; y1: number; x2: number; y2: number; durationMs?: number }
+  /** Android KeyEvent keycode (e.g. 4=back, 3=home, 66=enter, 67=del). */
+  | { type: "key"; keycode: number }
+  /** Inject UTF-8 text at the current focus (via adb input). */
+  | { type: "text"; text: string }
+  | { type: "wait"; ms: number }
+  /** Terminal: the goal is reached (or judged unreachable). */
+  | { type: "done"; success: boolean; reason: string };
+
+/** The model's decision for one step: a short rationale plus one action. */
+export interface AiDecision {
+  /** One-sentence reasoning, surfaced in the run log. */
+  thought: string;
+  action: AiAction;
+}
+
+/** A prior step's outcome, fed back to the model as compact text history. */
+export interface AiHistoryEntry {
+  thought: string;
+  action: AiAction;
+}
+
+/** Renderer → main request for the next agent decision. */
+export interface AiStepRequest {
+  /** The user's natural-language objective for the whole run. */
+  goal: string;
+  /** Device resolution the coordinates live in. */
+  width: number;
+  height: number;
+  /** Compact log of prior steps, oldest first. */
+  history: AiHistoryEntry[];
+  /** Current screen as a data URL (image/jpeg or image/png). */
+  screenshot: string;
+}
+
+// --- Resumable downloader -------------------------------------------------
+
+/** Live progress for an in-flight download. */
+export interface DownloadProgress {
+  id: string;
+  received: number;
+  /** Total bytes, if the server reported Content-Length. */
+  total?: number;
+}
+
+/** Terminal result for a download (success or failure/cancel). */
+export interface DownloadDone {
+  id: string;
+  ok: boolean;
+  path: string;
+  size?: number;
+  error?: string;
+}
+
+// --- Root module management (Magisk / KernelSU / APatch) -----------------
+
+/** Which root solution is installed (drives module install commands). */
+export type RootSolution = "magisk" | "kernelsu" | "apatch" | "none";
+
+/** One installed root module, parsed from its module.prop + state markers. */
+export interface RootModule {
+  id: string;
+  name: string;
+  version?: string;
+  versionCode?: string;
+  author?: string;
+  description?: string;
+  /** A `disable` marker file is present. */
+  disabled: boolean;
+  /** Marked for removal on next reboot (`remove` marker present). */
+  willRemove: boolean;
+  /** Ships a WebUI (webroot/index.html present). */
+  hasWebui: boolean;
+}
+
+export interface RootModuleList {
+  solution: RootSolution;
+  /** Root manager version string, when detectable. */
+  version?: string;
+  modules: RootModule[];
 }
 
 /** Macro listing entry — metadata only, without the events payload. */

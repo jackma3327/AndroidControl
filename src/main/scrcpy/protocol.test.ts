@@ -7,6 +7,7 @@ import {
   floatToU16fp,
   parseCodecMeta,
   parseDeviceName,
+  parseVideoHandshakeHeader,
   VideoDemuxer,
 } from "./protocol.js";
 
@@ -55,6 +56,22 @@ describe("VideoDemuxer", () => {
 });
 
 describe("stream header parsing", () => {
+  it("parses the video handshake header without a leading dummy byte", () => {
+    const name = Buffer.alloc(64);
+    name.write("CMA-AN00", 0, "utf8");
+    const meta = Buffer.alloc(12);
+    meta.write("h264", 0, "ascii");
+    meta.writeUInt32BE(576, 4);
+    meta.writeUInt32BE(1280, 8);
+
+    expect(parseVideoHandshakeHeader(Buffer.concat([name, meta]))).toEqual({
+      deviceName: "CMA-AN00",
+      codec: "h264",
+      width: 576,
+      height: 1280,
+    });
+  });
+
   it("parses the codec metadata fourcc + dimensions", () => {
     const buf = Buffer.alloc(12);
     buf.write("h264", 0, "ascii");

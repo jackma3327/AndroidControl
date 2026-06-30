@@ -15,7 +15,7 @@
  * via SCRCPY_SERVER_JAR and its version via SCRCPY_SERVER_VERSION (must match).
  */
 
-import { randomBytes } from "node:crypto";
+import { randomInt } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { createServer, type Server, type Socket } from "node:net";
 
@@ -31,13 +31,13 @@ import {
   DEVICE_NAME_LENGTH,
   VideoDemuxer,
   encodeControl,
-  parseCodecMeta,
-  parseDeviceName,
+  parseVideoHandshakeHeader,
   type VideoPacket,
 } from "./protocol.js";
 
 const REMOTE_JAR = "/data/local/tmp/scrcpy-server.jar";
 const SOCKET_HANDSHAKE_TIMEOUT_MS = 15_000;
+const MAX_JAVA_SIGNED_INT = 0x7fffffff;
 
 export interface ScrcpySessionEvents {
   packet: (packet: VideoPacket) => void;
@@ -63,7 +63,7 @@ export class ScrcpySession extends EventEmitter {
     private readonly opts: ScrcpyStartOptions = {},
   ) {
     super();
-    this.scid = randomBytes(4).toString("hex"); // 8 hex chars
+    this.scid = createScrcpyScid();
     this.id = `${serial}#${this.scid}`;
   }
 
@@ -153,6 +153,10 @@ export class ScrcpySession extends EventEmitter {
       `video_bit_rate=${this.opts.videoBitRate ?? 8_000_000}`,
       `max_size=${this.opts.maxSize ?? 1280}`,
       ...(this.opts.maxFps ? [`max_fps=${this.opts.maxFps}`] : []),
+      ...(this.opts.stayAwake ? ["stay_awake=true"] : []),
+      ...(this.opts.lockOrientation !== undefined && this.opts.lockOrientation >= 0
+        ? [`lock_video_orientation=${this.opts.lockOrientation}`]
+        : []),
     ];
     const proc = this.adb.spawn(args);
     this.serverProc = proc;
@@ -199,19 +203,17 @@ export class ScrcpySession extends EventEmitter {
   private async readVideoHandshake(socket: Socket): Promise<void> {
     const reader = new ByteReader(socket);
     try {
-      // Dummy byte (reverse tunnels send 1 byte to signal success).
-      await reader.readExactly(1);
       const nameBuf = await reader.readExactly(DEVICE_NAME_LENGTH);
       const metaBuf = await reader.readExactly(CODEC_META_LENGTH);
-      const codecMeta = parseCodecMeta(metaBuf);
+      const header = parseVideoHandshakeHeader(Buffer.concat([nameBuf, metaBuf]));
 
       const meta: ScrcpyMeta = {
         sessionId: this.id,
         serial: this.serial,
-        deviceName: parseDeviceName(nameBuf),
-        width: codecMeta.width,
-        height: codecMeta.height,
-        codec: codecMeta.codec,
+        deviceName: header.deviceName,
+        width: header.width,
+        height: header.height,
+        codec: header.codec,
       };
 
       // Switch the reader into streaming mode -> demuxer -> packet events.
@@ -258,6 +260,10 @@ export class ScrcpySession extends EventEmitter {
 
     this.emit("closed", reason);
   }
+}
+
+export function createScrcpyScid(): string {
+  return randomInt(1, MAX_JAVA_SIGNED_INT + 1).toString(16);
 }
 
 /**

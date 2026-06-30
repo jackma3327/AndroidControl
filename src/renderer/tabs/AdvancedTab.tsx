@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import type { PayloadManifest } from "../../main/services/payload/types.js";
 import type { BootInspection, RootPhaseState, RootPlan, TermuxStep } from "../../shared/types.js";
 import { formatBytes } from "../format.js";
+import { useStickyState } from "../useStickyState.js";
 
 export function AdvancedTab({ serial }: { serial: string }) {
   return (
@@ -36,10 +37,10 @@ function parseColor(input: string): { r: number; g: number; b: number } | null {
 }
 
 function VisionPanel({ serial }: { serial: string }) {
-  const [color, setColor] = useState("#ff0000");
-  const [tolerance, setTolerance] = useState(16);
-  const [template, setTemplate] = useState("");
-  const [threshold, setThreshold] = useState(0.9);
+  const [color, setColor] = useStickyState("vision.color", "#ff0000");
+  const [tolerance, setTolerance] = useStickyState("vision.tolerance", 16);
+  const [template, setTemplate] = useStickyState("vision.template", "");
+  const [threshold, setThreshold] = useStickyState("vision.threshold", 0.9);
   const [result, setResult] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -132,7 +133,7 @@ const KIND_LABEL: Record<string, string> = {
 };
 
 function BootInspector() {
-  const [path, setPath] = useState("");
+  const [path, setPath] = useStickyState("boot.path", "");
   const [info, setInfo] = useState<BootInspection | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -355,9 +356,9 @@ const DEFAULT_TERMUX_SCRIPT = [
 ].join("\n");
 
 function TermuxDeployPanel({ serial }: { serial: string }) {
-  const [apkPath, setApkPath] = useState("");
-  const [waitSec, setWaitSec] = useState(40);
-  const [script, setScript] = useState(DEFAULT_TERMUX_SCRIPT);
+  const [apkPath, setApkPath] = useStickyState("termux.apkPath", "");
+  const [waitSec, setWaitSec] = useStickyState("termux.waitSec", 40);
+  const [script, setScript] = useStickyState("termux.deployScript", DEFAULT_TERMUX_SCRIPT);
   const [steps, setSteps] = useState<TermuxStep[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -454,7 +455,7 @@ function stepIcon(status: TermuxStep["status"]): string {
 }
 
 function PayloadInspector() {
-  const [path, setPath] = useState("");
+  const [path, setPath] = useStickyState("payload.path", "");
   const [manifest, setManifest] = useState<PayloadManifest | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -536,7 +537,7 @@ function PayloadInspector() {
 }
 
 function ShellRunner({ serial }: { serial: string }) {
-  const [cmd, setCmd] = useState("getprop ro.product.model");
+  const [cmd, setCmd] = useStickyState(`shell.cmd:${serial}`, "getprop ro.product.model");
   const [output, setOutput] = useState("");
   const [busy, setBusy] = useState(false);
 

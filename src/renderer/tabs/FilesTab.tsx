@@ -2,9 +2,10 @@ import { useCallback, useEffect, useState } from "react";
 
 import type { FileEntry } from "../../shared/types.js";
 import { formatBytes } from "../format.js";
+import { useStickyState } from "../useStickyState.js";
 
 export function FilesTab({ serial, enabled }: { serial: string; enabled: boolean }) {
-  const [path, setPath] = useState("/sdcard");
+  const [path, setPath] = useStickyState(`files.path:${serial}`, "/sdcard");
   const [entries, setEntries] = useState<FileEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -27,8 +28,10 @@ export function FilesTab({ serial, enabled }: { serial: string; enabled: boolean
     [serial, enabled],
   );
 
+  // Reload the (possibly restored) path on mount / device change.
   useEffect(() => {
-    load("/sdcard");
+    load(path);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [load]);
 
   const parent = path.replace(/\/[^/]+\/?$/, "") || "/";

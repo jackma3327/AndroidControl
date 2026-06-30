@@ -42,6 +42,10 @@ export interface VideoCodecMeta {
   height: number;
 }
 
+export interface VideoHandshakeMeta extends VideoCodecMeta {
+  deviceName: string;
+}
+
 export interface VideoPacket {
   /** Config packet carries SPS/PPS (no displayable frame). */
   config: boolean;
@@ -61,6 +65,18 @@ export function parseCodecMeta(buf: Buffer): VideoCodecMeta {
     width: buf.readUInt32BE(4),
     height: buf.readUInt32BE(8),
   };
+}
+
+export function parseVideoHandshakeHeader(buf: Buffer): VideoHandshakeMeta {
+  const minLength = DEVICE_NAME_LENGTH + CODEC_META_LENGTH;
+  if (buf.length < minLength) {
+    throw new Error("scrcpy: short video handshake header");
+  }
+  const deviceName = parseDeviceName(buf.subarray(0, DEVICE_NAME_LENGTH));
+  const codecMeta = parseCodecMeta(
+    buf.subarray(DEVICE_NAME_LENGTH, DEVICE_NAME_LENGTH + CODEC_META_LENGTH),
+  );
+  return { deviceName, ...codecMeta };
 }
 
 /** Decode the nul-padded device name field. */

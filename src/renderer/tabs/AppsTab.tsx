@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useState } from "react";
 
 import type { AppPackage } from "../../shared/types.js";
+import { useStickyState } from "../useStickyState.js";
 
 export function AppsTab({ serial, enabled }: { serial: string; enabled: boolean }) {
   const [apps, setApps] = useState<AppPackage[]>([]);
-  const [includeSystem, setIncludeSystem] = useState(false);
-  const [filter, setFilter] = useState("");
+  const [includeSystem, setIncludeSystem] = useStickyState(`apps.sys:${serial}`, false);
+  const [filter, setFilter] = useStickyState(`apps.filter:${serial}`, "");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
+  const [apkPath, setApkPath] = useStickyState("apps.apkPath", "");
+  const [installing, setInstalling] = useState(false);
 
   const load = useCallback(() => {
     if (!enabled) return;
@@ -29,8 +32,53 @@ export function AppsTab({ serial, enabled }: { serial: string; enabled: boolean 
 
   const shown = apps.filter((a) => a.packageName.includes(filter.trim()));
 
+  const doInstall = async () => {
+    const apk = apkPath.trim();
+    if (!apk || installing) return;
+    setInstalling(true);
+    setError(null);
+    setStatus("安装中…(大包可能需要数十秒)");
+    try {
+      const r = await window.api.apps.install(serial, apk);
+      setStatus(r.message);
+      if (r.ok) {
+        setApkPath("");
+        load();
+      }
+    } catch (e: unknown) {
+      setError(String(e));
+    } finally {
+      setInstalling(false);
+    }
+  };
+
   return (
     <div className="apps">
+      <div className="toolbar">
+        <input
+          className="path-input"
+          placeholder="本地 APK 路径,如 /Users/me/app.apk"
+          value={apkPath}
+          onChange={(e) => setApkPath(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") doInstall();
+          }}
+          disabled={installing}
+        />
+        <button
+          onClick={async () => {
+            const picked = await window.api.dialog.openApk();
+            if (picked) setApkPath(picked);
+          }}
+          disabled={installing}
+        >
+          选择文件…
+        </button>
+        <button onClick={doInstall} disabled={installing || !apkPath.trim()}>
+          {installing ? "安装中…" : "安装 APK"}
+        </button>
+      </div>
+
       <div className="toolbar">
         <input
           className="path-input"

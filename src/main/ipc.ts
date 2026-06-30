@@ -2,7 +2,7 @@
 
 import { join } from "node:path";
 
-import { app, ipcMain, type BrowserWindow } from "electron";
+import { app, dialog, ipcMain, type BrowserWindow } from "electron";
 
 import { IpcChannel } from "../shared/ipc.js";
 import type { AdbClient } from "./adb/AdbClient.js";
@@ -12,7 +12,15 @@ import { listPackages, install, uninstall } from "./services/apps.js";
 import { listRemoteDir, pull, push } from "./services/files.js";
 import { inspectPayloadFile } from "./services/payload/index.js";
 import { buildBatch } from "./services/batch.js";
-import { deployTermux } from "./services/termux.js";
+import { checkDependencies } from "./services/deps.js";
+import { deployTermux, runTermuxScript } from "./services/termux.js";
+import { reboot } from "./services/power.js";
+import { collectCpuInfo } from "./device/cpu.js";
+import { installModule, listModules, setModuleEnabled, setModuleRemoval } from "./services/modules.js";
+import { downloadWithResume } from "./boot/download.js";
+import { FlashService, type FlashRebootTarget } from "./services/flash.js";
+import { randomUUID } from "node:crypto";
+import type { ScriptStore } from "./services/termuxScripts.js";
 import { collectRootProfile } from "./root/profile.js";
 import { buildRootPlan } from "./root/plan.js";
 import { RootRunner } from "./root/runner.js";
@@ -20,14 +28,21 @@ import { inspectBootFile } from "./boot/inspect.js";
 import { findColorOnDevice, findImageOnDevice } from "./vision/index.js";
 import type { TaskQueue } from "./services/TaskQueue.js";
 import type { MacroStore } from "./services/automation.js";
+import type { AiConfigStore } from "./services/aiConfig.js";
+import { requestDecision } from "./services/aiAgent.js";
 import type {
+  AiConfig,
+  AiStepRequest,
   BatchTask,
   BatchTaskSpec,
   ColorSpec,
   Macro,
+  RebootTarget,
+  RootSolution,
   ScrcpyControl,
   ScrcpyStartOptions,
   TermuxDeploySpec,
+  TermuxRunSpec,
 } from "../shared/types.js";
 
 export function registerIpc(
@@ -36,13 +51,20 @@ export function registerIpc(
   scrcpy: ScrcpyManager,
   tasks: TaskQueue,
   macros: MacroStore,
+  scripts: ScriptStore,
+  aiConfig: AiConfigStore,
   getWindow: () => BrowserWindow | null,
 ): void {
   ipcMain.handle(IpcChannel.AdbStatus, () => adb.status());
+  ipcMain.handle(IpcChannel.DepsCheck, () => checkDependencies());
 
   ipcMain.handle(IpcChannel.DevicesList, () => manager.list());
   ipcMain.handle(IpcChannel.DeviceInfo, (_e, serial: string) =>
     manager.getInfo(serial),
+  );
+  ipcMain.handle(IpcChannel.DeviceCpu, (_e, serial: string) => collectCpuInfo(adb, serial));
+  ipcMain.handle(IpcChannel.DeviceReboot, (_e, serial: string, target: RebootTarget) =>
+    reboot(adb, serial, target),
   );
 
   ipcMain.handle(IpcChannel.FilesList, (_e, serial: string, path: string) =>
@@ -71,6 +93,57 @@ export function registerIpc(
     IpcChannel.AppsUninstall,
     (_e, serial: string, packageName: string) =>
       uninstall(adb, serial, packageName),
+  );
+
+  ipcMain.handle(IpcChannel.DialogOpenApk, async () => {
+    const win = getWindow();
+    const opts = {
+      title: "选择 APK 安装包",
+      properties: ["openFile" as const],
+      filters: [
+        { name: "Android 安装包", extensions: ["apk"] },
+        { name: "全部文件", extensions: ["*"] },
+      ],
+    };
+    const res = win
+      ? await dialog.showOpenDialog(win, opts)
+      : await dialog.showOpenDialog(opts);
+    return res.canceled ? null : res.filePaths[0] ?? null;
+  });
+
+  ipcMain.handle(
+    IpcChannel.DialogOpenFile,
+    async (_e, opts: { title?: string; extensions?: string[] } = {}) => {
+      const win = getWindow();
+      const exts = opts.extensions?.length ? opts.extensions : ["*"];
+      const dialogOpts = {
+        title: opts.title ?? "选择文件",
+        properties: ["openFile" as const],
+        filters: [
+          { name: "文件", extensions: exts },
+          { name: "全部文件", extensions: ["*"] },
+        ],
+      };
+      const res = win
+        ? await dialog.showOpenDialog(win, dialogOpts)
+        : await dialog.showOpenDialog(dialogOpts);
+      return res.canceled ? null : res.filePaths[0] ?? null;
+    },
+  );
+
+  ipcMain.handle(
+    IpcChannel.DialogSaveFile,
+    async (_e, opts: { title?: string; defaultName?: string } = {}) => {
+      const win = getWindow();
+      const dialogOpts = {
+        title: opts.title ?? "保存为",
+        ...(opts.defaultName ? { defaultPath: opts.defaultName } : {}),
+      };
+      const res = win
+        ? await dialog.showSaveDialog(win, dialogOpts)
+        : await dialog.showSaveDialog(dialogOpts);
+      return res.canceled ? null : res.filePath ?? null;
+    },
   );
 
   ipcMain.handle(IpcChannel.ShellExec, (_e, serial: string, command: string) =>
@@ -116,6 +189,21 @@ export function registerIpc(
     deployTermux(adb, spec, (steps) => e.sender.send(IpcChannel.EvtTermuxProgress, steps)),
   );
 
+  // Run a script in an already-installed Termux (no install step).
+  ipcMain.handle(IpcChannel.TermuxRun, (e, spec: TermuxRunSpec) =>
+    runTermuxScript(adb, spec, (steps) =>
+      e.sender.send(IpcChannel.EvtTermuxRunProgress, steps),
+    ),
+  );
+
+  // Saved Termux scripts (named bash bodies).
+  ipcMain.handle(IpcChannel.TermuxScriptsList, () => scripts.list());
+  ipcMain.handle(IpcChannel.TermuxScriptLoad, (_e, name: string) => scripts.load(name));
+  ipcMain.handle(IpcChannel.TermuxScriptSave, (_e, name: string, content: string) =>
+    scripts.save(name, content),
+  );
+  ipcMain.handle(IpcChannel.TermuxScriptDelete, (_e, name: string) => scripts.remove(name));
+
   // Root wizard: read-only profiling + plan (executing the plan is gated).
   ipcMain.handle(IpcChannel.RootPlan, async (_e, serial: string) =>
     buildRootPlan(await collectRootProfile(adb, serial)),
@@ -132,6 +220,79 @@ export function registerIpc(
     IpcChannel.VisionFindImage,
     (_e, serial: string, templatePath: string, threshold?: number) =>
       findImageOnDevice(adb, serial, templatePath, threshold),
+  );
+
+  // Partition flashing / format / extract (destructive — UI confirms first).
+  const flash = new FlashService(adb);
+  ipcMain.handle(IpcChannel.FlashFastbootDevices, () => flash.fastbootDevices());
+  ipcMain.handle(IpcChannel.FlashFlash, (_e, serial: string, partition: string, imagePath: string) =>
+    flash.flash(serial, partition, imagePath),
+  );
+  ipcMain.handle(IpcChannel.FlashErase, (_e, serial: string, partition: string) =>
+    flash.erase(serial, partition),
+  );
+  ipcMain.handle(IpcChannel.FlashFormat, (_e, serial: string, partition: string) =>
+    flash.format(serial, partition),
+  );
+  ipcMain.handle(IpcChannel.FlashReboot, (_e, serial: string, target: FlashRebootTarget) =>
+    flash.fastbootReboot(serial, target),
+  );
+  ipcMain.handle(IpcChannel.FlashSideload, (_e, serial: string, zipPath: string) =>
+    flash.sideload(serial, zipPath),
+  );
+  ipcMain.handle(IpcChannel.FlashExtract, (_e, serial: string, partition: string, localPath: string) =>
+    flash.extractPartition(serial, partition, localPath),
+  );
+
+  // Root module management (Magisk / KernelSU / APatch), via `su`.
+  ipcMain.handle(IpcChannel.ModulesList, (_e, serial: string) => listModules(adb, serial));
+  ipcMain.handle(
+    IpcChannel.ModulesSetEnabled,
+    (_e, serial: string, id: string, enabled: boolean) =>
+      setModuleEnabled(adb, serial, id, enabled),
+  );
+  ipcMain.handle(
+    IpcChannel.ModulesSetRemoval,
+    (_e, serial: string, id: string, remove: boolean) =>
+      setModuleRemoval(adb, serial, id, remove),
+  );
+  ipcMain.handle(
+    IpcChannel.ModulesInstall,
+    (_e, serial: string, solution: RootSolution, localZip: string) =>
+      installModule(adb, serial, solution, localZip),
+  );
+
+  // Resumable downloader. Start returns an id; progress/done route to the
+  // calling renderer; cancel aborts the in-flight request by id.
+  const downloads = new Map<string, AbortController>();
+  ipcMain.handle(IpcChannel.DownloadStart, (e, url: string, dest: string) => {
+    const id = randomUUID();
+    const ctrl = new AbortController();
+    downloads.set(id, ctrl);
+    void downloadWithResume(url, dest, {
+      signal: ctrl.signal,
+      onProgress: (received, total) =>
+        e.sender.send(IpcChannel.EvtDownloadProgress, { id, received, total }),
+    })
+      .then((size) => e.sender.send(IpcChannel.EvtDownloadDone, { id, ok: true, size, path: dest }))
+      .catch((err: unknown) =>
+        e.sender.send(IpcChannel.EvtDownloadDone, {
+          id,
+          ok: false,
+          path: dest,
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      )
+      .finally(() => downloads.delete(id));
+    return id;
+  });
+  ipcMain.on(IpcChannel.DownloadCancel, (_e, id: string) => downloads.get(id)?.abort());
+
+  // AI agent: connection settings + one decision step (vision LLM call).
+  ipcMain.handle(IpcChannel.AiConfigGet, () => aiConfig.get());
+  ipcMain.handle(IpcChannel.AiConfigSet, (_e, config: AiConfig) => aiConfig.set(config));
+  ipcMain.handle(IpcChannel.AiStep, async (_e, req: AiStepRequest) =>
+    requestDecision(await aiConfig.get(), req),
   );
 
   // Root execution: gated state machine with a confirm round-trip. One run at a

@@ -6,10 +6,21 @@
  */
 
 import type { PayloadManifest } from "../main/services/payload/index.js";
+import type { FlashRebootTarget } from "../main/services/flash.js";
 import type {
   AdbStatus,
+  AiConfig,
+  AiDecision,
+  AiStepRequest,
   AppPackage,
+  CpuInfo,
+  DownloadDone,
+  DownloadProgress,
+  RebootTarget,
+  RootModuleList,
+  RootSolution,
   BatchTask,
+  DependencyReport,
   BatchTaskSpec,
   DeviceInfo,
   DeviceSummary,
@@ -23,6 +34,8 @@ import type {
   RootPlan,
   RootRunResult,
   TermuxDeploySpec,
+  TermuxRunSpec,
+  TermuxScriptSummary,
   TermuxStep,
   VisionMatch,
   VisionPoint,
@@ -36,14 +49,22 @@ import type {
 
 export const IpcChannel = {
   AdbStatus: "adb:status",
+  DepsCheck: "deps:check",
   DevicesList: "devices:list",
   DeviceInfo: "device:info",
+  DeviceCpu: "device:cpu",
+  DeviceReboot: "device:reboot",
   FilesList: "files:list",
   FilesPull: "files:pull",
   FilesPush: "files:push",
   AppsList: "apps:list",
   AppsInstall: "apps:install",
   AppsUninstall: "apps:uninstall",
+  DialogOpenApk: "dialog:open-apk",
+  DialogOpenFile: "dialog:open-file",
+  DialogSaveFile: "dialog:save-file",
+  DownloadStart: "download:start",
+  DownloadCancel: "download:cancel",
   ShellExec: "shell:exec",
   PayloadInspect: "payload:inspect",
   ScrcpyStart: "scrcpy:start",
@@ -58,20 +79,42 @@ export const IpcChannel = {
   AutomationSave: "automation:save",
   AutomationDelete: "automation:delete",
   TermuxDeploy: "termux:deploy",
+  TermuxRun: "termux:run",
+  TermuxScriptsList: "termux:scripts:list",
+  TermuxScriptLoad: "termux:scripts:load",
+  TermuxScriptSave: "termux:scripts:save",
+  TermuxScriptDelete: "termux:scripts:delete",
   RootPlan: "root:plan",
   BootInspect: "boot:inspect",
   VisionFindColor: "vision:findColor",
   VisionFindImage: "vision:findImage",
   RootExecute: "root:execute",
   RootConfirmRespond: "root:confirm-respond",
+  AiConfigGet: "ai:config:get",
+  AiConfigSet: "ai:config:set",
+  AiStep: "ai:step",
+  ModulesList: "modules:list",
+  ModulesSetEnabled: "modules:set-enabled",
+  ModulesSetRemoval: "modules:set-removal",
+  ModulesInstall: "modules:install",
+  FlashFastbootDevices: "flash:fastboot-devices",
+  FlashFlash: "flash:flash",
+  FlashErase: "flash:erase",
+  FlashFormat: "flash:format",
+  FlashReboot: "flash:reboot",
+  FlashSideload: "flash:sideload",
+  FlashExtract: "flash:extract",
   // Events (main -> renderer)
   EvtDevicesChanged: "evt:devices-changed",
   EvtScrcpyPacket: "evt:scrcpy-packet",
   EvtScrcpyClosed: "evt:scrcpy-closed",
   EvtTasksChanged: "evt:tasks-changed",
   EvtTermuxProgress: "evt:termux-progress",
+  EvtTermuxRunProgress: "evt:termux-run-progress",
   EvtRootProgress: "evt:root-progress",
   EvtRootConfirm: "evt:root-confirm",
+  EvtDownloadProgress: "evt:download-progress",
+  EvtDownloadDone: "evt:download-done",
 } as const;
 
 /**
@@ -82,9 +125,17 @@ export interface ControlApi {
   adb: {
     status(): Promise<AdbStatus>;
   };
+  deps: {
+    /** Detect external binaries (adb/fastboot/scrcpy-server) + install guidance. */
+    check(): Promise<DependencyReport>;
+  };
   devices: {
     list(): Promise<DeviceSummary[]>;
     info(serial: string): Promise<DeviceInfo>;
+    /** Read per-core CPU frequency state (sysfs cpufreq). */
+    cpu(serial: string): Promise<CpuInfo>;
+    /** Reboot the device into the given target (power menu). */
+    reboot(serial: string, target: RebootTarget): Promise<ShellResult>;
     /** Subscribe to device list changes; returns an unsubscribe fn. */
     onChanged(cb: (devices: DeviceSummary[]) => void): () => void;
   };
@@ -97,6 +148,24 @@ export interface ControlApi {
     list(serial: string, includeSystem: boolean): Promise<AppPackage[]>;
     install(serial: string, apkPath: string): Promise<TransferResult>;
     uninstall(serial: string, packageName: string): Promise<TransferResult>;
+  };
+  dialog: {
+    /** Open a native file picker for an APK; resolves to the path or null if canceled. */
+    openApk(): Promise<string | null>;
+    /** Generic file picker; `extensions` like ["zip"]. Null if canceled. */
+    openFile(opts?: { title?: string; extensions?: string[] }): Promise<string | null>;
+    /** Save-as picker; resolves to the chosen path or null if canceled. */
+    saveFile(opts?: { title?: string; defaultName?: string }): Promise<string | null>;
+  };
+  download: {
+    /** Begin a resumable download; returns the id used for progress/cancel. */
+    start(url: string, dest: string): Promise<string>;
+    /** Cancel an in-flight download by id. */
+    cancel(id: string): void;
+    /** Subscribe to byte progress; returns unsubscribe. */
+    onProgress(cb: (p: DownloadProgress) => void): () => void;
+    /** Subscribe to completion (success/failure/cancel); returns unsubscribe. */
+    onDone(cb: (d: DownloadDone) => void): () => void;
   };
   shell: {
     exec(serial: string, command: string): Promise<ShellResult>;
@@ -138,6 +207,17 @@ export interface ControlApi {
     deploy(spec: TermuxDeploySpec): Promise<TermuxStep[]>;
     /** Subscribe to per-step progress during a deploy; returns unsubscribe. */
     onProgress(cb: (steps: TermuxStep[]) => void): () => void;
+    /** Run a script in an already-installed Termux (no install step). */
+    run(spec: TermuxRunSpec): Promise<TermuxStep[]>;
+    /** Subscribe to per-step progress during a run; returns unsubscribe. */
+    onRunProgress(cb: (steps: TermuxStep[]) => void): () => void;
+    /** Saved scripts: named, bash-style bodies persisted on disk. */
+    scripts: {
+      list(): Promise<TermuxScriptSummary[]>;
+      load(name: string): Promise<string>;
+      save(name: string, content: string): Promise<TermuxScriptSummary>;
+      remove(name: string): Promise<void>;
+    };
   };
   root: {
     /** Profile the device + match a recipe → read-only plan, recipe, warnings. */
@@ -160,5 +240,39 @@ export interface ControlApi {
     findColor(serial: string, spec: ColorSpec): Promise<VisionPoint | null>;
     /** Locate a PNG template on screen (best match ≥ threshold, else null). */
     findImage(serial: string, templatePath: string, threshold?: number): Promise<VisionMatch | null>;
+  };
+  flash: {
+    /** Serials currently in fastboot/bootloader mode. */
+    fastbootDevices(): Promise<string[]>;
+    /** `fastboot flash <partition> <image>`. */
+    flash(serial: string, partition: string, imagePath: string): Promise<ShellResult>;
+    /** `fastboot erase <partition>`. */
+    erase(serial: string, partition: string): Promise<ShellResult>;
+    /** `fastboot format <partition>`. */
+    format(serial: string, partition: string): Promise<ShellResult>;
+    /** Reboot via fastboot to system / bootloader / fastbootd. */
+    reboot(serial: string, target: FlashRebootTarget): Promise<ShellResult>;
+    /** `adb sideload <zip>` (device in recovery sideload mode). */
+    sideload(serial: string, zipPath: string): Promise<ShellResult>;
+    /** Root dd-extract a partition to a local file. */
+    extract(serial: string, partition: string, localPath: string): Promise<TransferResult>;
+  };
+  modules: {
+    /** Detect the root solution and list installed modules. */
+    list(serial: string): Promise<RootModuleList>;
+    /** Enable/disable a module via its `disable` marker. */
+    setEnabled(serial: string, id: string, enabled: boolean): Promise<void>;
+    /** Mark/unmark a module for removal on next reboot. */
+    setRemoval(serial: string, id: string, remove: boolean): Promise<void>;
+    /** Push and install a module zip via the manager CLI; returns its output. */
+    install(serial: string, solution: RootSolution, localZip: string): Promise<string>;
+  };
+  ai: {
+    /** Read the saved AI connection settings (key included; local trust). */
+    getConfig(): Promise<AiConfig>;
+    /** Persist AI connection settings; returns the stored config. */
+    setConfig(config: AiConfig): Promise<AiConfig>;
+    /** Ask the model for the next action given the goal, history, and screen. */
+    step(req: AiStepRequest): Promise<AiDecision>;
   };
 }

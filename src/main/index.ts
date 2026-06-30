@@ -1,18 +1,25 @@
 /** Electron main process entry: app lifecycle + window + service wiring. */
 
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 
-import { app, BrowserWindow, shell } from "electron";
+import { app, BrowserWindow, nativeImage, shell } from "electron";
 
 import { AdbClient } from "./adb/AdbClient.js";
 import { DeviceManager } from "./device/DeviceManager.js";
 import { ScrcpyManager } from "./scrcpy/ScrcpyManager.js";
 import { TaskQueue } from "./services/TaskQueue.js";
 import { MacroStore } from "./services/automation.js";
+import { ScriptStore } from "./services/termuxScripts.js";
+import { AiConfigStore } from "./services/aiConfig.js";
 import { registerIpc } from "./ipc.js";
 import { setupAutoUpdate } from "./updater.js";
 
 let mainWindow: BrowserWindow | null = null;
+
+// In dev the icon lives in the repo (out/main → ../../build); packaged builds
+// use the platform icon baked into the app bundle, so this path is dev-only.
+const DEV_ICON = join(__dirname, "../../build/icon.png");
 
 function createWindow(): BrowserWindow {
   const win = new BrowserWindow({
@@ -22,6 +29,7 @@ function createWindow(): BrowserWindow {
     minHeight: 600,
     show: false,
     title: "AndroidControl",
+    ...(existsSync(DEV_ICON) ? { icon: DEV_ICON } : {}),
     webPreferences: {
       preload: join(__dirname, "../preload/index.cjs"),
       sandbox: false,
@@ -50,14 +58,21 @@ function createWindow(): BrowserWindow {
 }
 
 app.whenReady().then(() => {
+  // macOS ignores the BrowserWindow icon; set the dock icon directly in dev.
+  if (process.platform === "darwin" && app.dock && existsSync(DEV_ICON)) {
+    app.dock.setIcon(nativeImage.createFromPath(DEV_ICON));
+  }
+
   const adb = new AdbClient();
   const manager = new DeviceManager(adb);
   const scrcpy = new ScrcpyManager(adb);
   const tasks = new TaskQueue();
   const macros = new MacroStore(join(app.getPath("userData"), "macros"));
+  const scripts = new ScriptStore(join(app.getPath("userData"), "termux-scripts"));
+  const aiConfig = new AiConfigStore(app.getPath("userData"));
 
   mainWindow = createWindow();
-  registerIpc(adb, manager, scrcpy, tasks, macros, () => mainWindow);
+  registerIpc(adb, manager, scrcpy, tasks, macros, scripts, aiConfig, () => mainWindow);
   manager.start();
 
   // Check for updates in the background (no-op in dev / when no feed is set).
