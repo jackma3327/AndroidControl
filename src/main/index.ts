@@ -12,6 +12,8 @@ import { TaskQueue } from "./services/TaskQueue.js";
 import { MacroStore } from "./services/automation.js";
 import { ScriptStore } from "./services/termuxScripts.js";
 import { AiConfigStore } from "./services/aiConfig.js";
+import { FarmService } from "./services/farm/index.js";
+import { PortalClient } from "./services/portal/client.js";
 import { registerIpc } from "./ipc.js";
 import { setupAutoUpdate } from "./updater.js";
 
@@ -70,15 +72,19 @@ app.whenReady().then(() => {
   const macros = new MacroStore(join(app.getPath("userData"), "macros"));
   const scripts = new ScriptStore(join(app.getPath("userData"), "termux-scripts"));
   const aiConfig = new AiConfigStore(app.getPath("userData"));
+  const farm = new FarmService(adb, manager, tasks, join(app.getPath("userData"), "farm"));
+  const portal = new PortalClient(adb);
 
   mainWindow = createWindow();
-  registerIpc(adb, manager, scrcpy, tasks, macros, scripts, aiConfig, () => mainWindow);
+  registerIpc(adb, manager, scrcpy, tasks, macros, scripts, aiConfig, farm, portal, () => mainWindow);
   manager.start();
+  farm.start();
 
   // Check for updates in the background (no-op in dev / when no feed is set).
   void setupAutoUpdate((m) => console.log("[updater]", m));
 
   app.on("before-quit", () => void scrcpy.stopAll());
+  app.on("before-quit", () => farm.stop());
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {

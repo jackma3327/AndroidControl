@@ -12,6 +12,7 @@ import { FlashTab } from "./tabs/FlashTab.js";
 import { AdvancedTab } from "./tabs/AdvancedTab.js";
 import { GroupTab } from "./tabs/GroupTab.js";
 import { TermuxTab } from "./tabs/TermuxTab.js";
+import { FarmTab } from "./tabs/FarmTab.js";
 import { SettingsModal } from "./SettingsModal.js";
 
 type TabId =
@@ -44,7 +45,7 @@ export function App() {
   const [devices, setDevices] = useState<DeviceSummary[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [tab, setTab] = useState<TabId>("info");
-  const [view, setView] = useState<"device" | "group">("device");
+  const [view, setView] = useState<"device" | "group" | "farm">("device");
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   useEffect(() => {
@@ -86,6 +87,8 @@ export function App() {
         {!adb?.available && <AdbWarning adb={adb} />}
         {view === "group" ? (
           <GroupPane devices={devices} />
+        ) : view === "farm" ? (
+          <FarmPane devices={devices} />
         ) : selectedDevice ? (
           <DevicePane device={selectedDevice} tab={tab} onTab={setTab} />
         ) : (
@@ -109,8 +112,8 @@ function Sidebar({
   devices: DeviceSummary[];
   selected: string | null;
   onSelect: (s: string) => void;
-  view: "device" | "group";
-  onView: (v: "device" | "group") => void;
+  view: "device" | "group" | "farm";
+  onView: (v: "device" | "group" | "farm") => void;
   onOpenSettings: () => void;
 }) {
   return (
@@ -123,6 +126,12 @@ function Sidebar({
         onClick={() => onView("group")}
       >
         🎛 群控网格
+      </button>
+      <button
+        className={`group-entry ${view === "farm" ? "active" : ""}`}
+        onClick={() => onView("farm")}
+      >
+        🚜 设备农场
       </button>
       <div className="sidebar-section-title">
         设备 ({devices.length})
@@ -212,6 +221,20 @@ function GroupPane({ devices }: { devices: DeviceSummary[] }) {
       </header>
       <section className="tab-body">
         <GroupTab devices={devices} />
+      </section>
+    </>
+  );
+}
+
+function FarmPane({ devices }: { devices: DeviceSummary[] }) {
+  return (
+    <>
+      <header className="device-header">
+        <h1>设备农场</h1>
+        <code>{devices.filter((d) => d.state === "device").length} 台在线</code>
+      </header>
+      <section className="tab-body">
+        <FarmTab devices={devices} />
       </section>
     </>
   );

@@ -11,6 +11,7 @@ import type {
   DeviceSummary,
   DownloadDone,
   DownloadProgress,
+  FarmRun,
   RootConfirmRequest,
   RootPhaseState,
   ScrcpyVideoPacket,
@@ -54,6 +55,9 @@ const api: ControlApi = {
     openApk: () => ipcRenderer.invoke(IpcChannel.DialogOpenApk),
     openFile: (opts) => ipcRenderer.invoke(IpcChannel.DialogOpenFile, opts),
     saveFile: (opts) => ipcRenderer.invoke(IpcChannel.DialogSaveFile, opts),
+  },
+  export: {
+    saveText: (filePath, content) => ipcRenderer.invoke(IpcChannel.ExportSaveText, filePath, content),
   },
   download: {
     start: (url, dest) => ipcRenderer.invoke(IpcChannel.DownloadStart, url, dest),
@@ -176,6 +180,36 @@ const api: ControlApi = {
     getConfig: () => ipcRenderer.invoke(IpcChannel.AiConfigGet),
     setConfig: (config) => ipcRenderer.invoke(IpcChannel.AiConfigSet, config),
     step: (req) => ipcRenderer.invoke(IpcChannel.AiStep, req),
+    testConnection: (config) => ipcRenderer.invoke(IpcChannel.AiTestConnection, config),
+  },
+  farm: {
+    devices: {
+      list: () => ipcRenderer.invoke(IpcChannel.FarmDevicesList),
+      add: (input) => ipcRenderer.invoke(IpcChannel.FarmDevicesAdd, input),
+      remove: (serial) => ipcRenderer.invoke(IpcChannel.FarmDevicesRemove, serial),
+    },
+    templates: {
+      list: () => ipcRenderer.invoke(IpcChannel.FarmTemplatesList),
+      save: (input) => ipcRenderer.invoke(IpcChannel.FarmTemplatesSave, input),
+      remove: (id) => ipcRenderer.invoke(IpcChannel.FarmTemplatesRemove, id),
+    },
+    jobs: {
+      list: () => ipcRenderer.invoke(IpcChannel.FarmJobsList),
+      save: (input) => ipcRenderer.invoke(IpcChannel.FarmJobsSave, input),
+      remove: (id) => ipcRenderer.invoke(IpcChannel.FarmJobsRemove, id),
+      runNow: (id) => ipcRenderer.invoke(IpcChannel.FarmJobsRunNow, id),
+    },
+    runs: {
+      list: (limit) => ipcRenderer.invoke(IpcChannel.FarmRunsList, limit),
+      onChanged: (cb) => {
+        const listener = (_e: unknown, run: FarmRun) => cb(run);
+        ipcRenderer.on(IpcChannel.EvtFarmRunChanged, listener);
+        return () => ipcRenderer.removeListener(IpcChannel.EvtFarmRunChanged, listener);
+      },
+    },
+  },
+  portal: {
+    getTree: (serial) => ipcRenderer.invoke(IpcChannel.PortalTree, serial),
   },
 };
 

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { AiAction, MacroSummary, ScrcpyControl, ScrcpyMeta } from "../../shared/types.js";
+import type { AiAction, MacroSummary, ScrcpyControl, ScrcpyMeta, ScreenExportStopReason } from "../../shared/types.js";
 import { ScrcpyPlayer } from "../scrcpy/player.js";
 import { MacroPlayer, Recorder } from "../automation/recorder.js";
 import { runAiAgent, sleep, type AiLogEntry } from "../automation/aiAgent.js";
+import { runScreenExport } from "../automation/screenExport.js";
 import { parseScript, scriptToMacro } from "../../shared/script.js";
 import { useStickyState } from "../useStickyState.js";
 
@@ -49,6 +50,8 @@ function describeAction(a: AiAction): string {
   switch (a.type) {
     case "tap":
       return `点击 (${a.x}, ${a.y})`;
+    case "tapElement":
+      return `点击控件 #${a.index}`;
     case "swipe":
       return `滑动 (${a.x1}, ${a.y1}) → (${a.x2}, ${a.y2})`;
     case "key":
@@ -92,6 +95,7 @@ export function MirrorTab({ serial, enabled }: { serial: string; enabled: boolea
   const recorderRef = useRef(new Recorder());
   const macroPlayerRef = useRef<MacroPlayer | null>(null);
   const aiAbort = useRef(false);
+  const exportAbort = useRef(false);
 
   const [status, setStatus] = useState<Status>("idle");
   const [meta, setMeta] = useState<ScrcpyMeta | null>(null);
@@ -107,6 +111,14 @@ export function MirrorTab({ serial, enabled }: { serial: string; enabled: boolea
   const [aiGoal, setAiGoal] = useState("");
   const [aiRunning, setAiRunning] = useState(false);
   const [aiLog, setAiLog] = useState<AiLogEntry[]>([]);
+
+  // 读屏导出(M9): deterministic scroll + collect + save, no LLM call.
+  const [showExport, setShowExport] = useState(false);
+  const [exportKeyword, setExportKeyword] = useState("");
+  const [exportMaxScrolls, setExportMaxScrolls] = useStickyState("mirror.export.maxScrolls", 20);
+  const [exportStopAfter, setExportStopAfter] = useStickyState("mirror.export.stopAfter", 2);
+  const [exportRunning, setExportRunning] = useState(false);
+  const [exportLog, setExportLog] = useState<string[]>([]);
 
   // 投屏设置 — capture/encoding options, persisted across tab switches.
   // These are launch-time scrcpy options, so changing them restarts the stream.
@@ -136,6 +148,7 @@ export function MirrorTab({ serial, enabled }: { serial: string; enabled: boolea
     macroPlayerRef.current?.stop();
     macroPlayerRef.current = null;
     aiAbort.current = true;
+    exportAbort.current = true;
     setStatus("idle");
     setMeta(null);
     setRecording(false);
@@ -378,6 +391,9 @@ export function MirrorTab({ serial, enabled }: { serial: string; enabled: boolea
           await sleep(60);
           await touch(action.x, action.y, "up");
           break;
+        case "tapElement":
+          // The agent loop always resolves tapElement to a plain tap before calling execute().
+          throw new Error("tapElement 应已在 agent 循环中解析为 tap,不应到达执行层。");
         case "swipe": {
           const dur = Math.max(100, action.durationMs ?? 300);
           const steps = Math.max(2, Math.round(dur / 16));
@@ -440,11 +456,88 @@ export function MirrorTab({ serial, enabled }: { serial: string; enabled: boolea
         execute: executeAiAction,
         log: (entry) => setAiLog((l) => [...l, entry]),
         isAborted: () => aiAbort.current,
+        uiTree: async () => {
+          try {
+            return await window.api.portal.getTree(serial);
+          } catch {
+            return { nodes: [], capturedAt: 0 }; // Portal not installed/enabled — loop falls back to vision-only.
+          }
+        },
+        visionCapable: cfg.visionCapable,
       });
     } finally {
       setAiRunning(false);
     }
-  }, [aiGoal, screenshot, executeAiAction]);
+  }, [aiGoal, screenshot, executeAiAction, serial]);
+
+  const stopExport = useCallback(() => {
+    exportAbort.current = true;
+    setExportRunning(false);
+  }, []);
+
+  const EXPORT_STOP_REASON_LABEL: Record<ScreenExportStopReason, string> = {
+    maxScrolls: "已达到最大滚动次数",
+    noNewContent: "连续多屏没有新内容,判断已经到底",
+    aborted: "已手动停止",
+    treeUnavailable: "读取不到无障碍树(Portal 未安装/未开无障碍权限,或这页没有可读的控件),无法导出",
+  };
+
+  const runExport = useCallback(async () => {
+    const m = metaRef.current;
+    if (!m) return;
+    exportAbort.current = false;
+    setExportRunning(true);
+    setExportLog([`开始读屏导出${exportKeyword.trim() ? `(关键词:${exportKeyword.trim()})` : ""}…`]);
+    try {
+      const result = await runScreenExport({
+        options: {
+          keyword: exportKeyword.trim() || undefined,
+          maxScrolls: Math.max(1, Math.min(200, exportMaxScrolls)),
+          stopAfterNoNewItems: Math.max(1, Math.min(20, exportStopAfter)),
+        },
+        uiTree: async () => {
+          try {
+            return await window.api.portal.getTree(serial);
+          } catch {
+            return null;
+          }
+        },
+        swipe: async () => {
+          const cx = Math.round(m.width / 2);
+          await executeAiAction({
+            type: "swipe",
+            x1: cx,
+            y1: Math.round(m.height * 0.75),
+            x2: cx,
+            y2: Math.round(m.height * 0.25),
+            durationMs: 300,
+          });
+        },
+        log: (text) => setExportLog((l) => [...l, text]),
+        isAborted: () => exportAbort.current,
+      });
+
+      setExportLog((l) => [
+        ...l,
+        `完成:共 ${result.items.length} 条,滚动 ${result.scrolls} 次。${EXPORT_STOP_REASON_LABEL[result.stoppedReason]}。`,
+      ]);
+
+      if (result.items.length > 0) {
+        const path = await window.api.dialog.saveFile({ title: "导出为", defaultName: "读屏导出.md" });
+        if (path) {
+          const content = `${result.items.map((t) => `- ${t}`).join("\n")}\n`;
+          await window.api.export.saveText(path, content);
+          setExportLog((l) => [...l, `已保存到:${path}`]);
+        } else {
+          setExportLog((l) => [...l, "已取消保存(上面的内容还在,可以手动复制)。"]);
+        }
+      }
+    } catch (e) {
+      setExportLog((l) => [...l, `✕ ${e instanceof Error ? e.message : String(e)}`]);
+    } finally {
+      setExportRunning(false);
+    }
+  }, [exportKeyword, exportMaxScrolls, exportStopAfter, executeAiAction, serial]);
 
   if (!enabled) {
     return <div className="notice warn">设备不可用,无法镜像。</div>;
@@ -633,8 +726,26 @@ export function MirrorTab({ serial, enabled }: { serial: string; enabled: boolea
         <button className={`btn ${showScript ? "primary" : ""}`} onClick={toggleScript} disabled={!live}>
           脚本
         </button>
-        <button className={`btn ${showAi ? "primary" : ""}`} onClick={() => setShowAi((v) => !v)} disabled={!live}>
+        <button
+          className={`btn ${showAi ? "primary" : ""}`}
+          onClick={() => {
+            setShowExport(false);
+            setShowAi((v) => !v);
+          }}
+          disabled={!live}
+        >
           🤖 AI
+        </button>
+        <button
+          className={`btn ${showExport ? "primary" : ""}`}
+          onClick={() => {
+            setShowAi(false);
+            setShowExport((v) => !v);
+          }}
+          disabled={!live}
+          title="滚动读屏,收集文字后导出为文件(不经过大模型)"
+        >
+          📄 读屏导出
         </button>
       </div>
 
@@ -659,42 +770,6 @@ export function MirrorTab({ serial, enabled }: { serial: string; enabled: boolea
         </div>
       )}
 
-      {showAi && (
-        <div className="ai-panel">
-          <div className="ai-input-row">
-            <input
-              className="ai-goal"
-              placeholder="描述目标,如:打开设置并关闭蓝牙"
-              value={aiGoal}
-              spellCheck={false}
-              onChange={(e) => setAiGoal(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !aiRunning && live && aiGoal.trim()) void runAi();
-              }}
-              disabled={aiRunning}
-            />
-            {aiRunning ? (
-              <button className="btn rec on" onClick={stopAi}>
-                ■ 停止
-              </button>
-            ) : (
-              <button className="btn primary" onClick={() => void runAi()} disabled={!live || !aiGoal.trim()}>
-                ▶ 执行
-              </button>
-            )}
-          </div>
-          {aiLog.length > 0 && (
-            <div className="ai-log">
-              {aiLog.map((entry, i) => (
-                <div key={i} className={`ai-log-line ${entry.kind}`}>
-                  {aiLogText(entry)}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
       {error && <div className="notice error">{error}</div>}
 
       {status === "idle" && !error && (
@@ -704,28 +779,133 @@ export function MirrorTab({ serial, enabled }: { serial: string; enabled: boolea
         </div>
       )}
 
-      <div className="mirror-stage" ref={stageRef}>
-        <canvas
-          ref={canvasRef}
-          className="mirror-canvas"
-          style={{ display: live ? "block" : "none" }}
-          onPointerDown={(e) => {
-            e.currentTarget.setPointerCapture(e.pointerId);
-            pointerDown.current = true;
-            sendTouch(e, "down");
-          }}
-          onPointerMove={(e) => {
-            if (pointerDown.current) sendTouch(e, "move");
-          }}
-          onPointerUp={(e) => {
-            pointerDown.current = false;
-            sendTouch(e, "up");
-          }}
-          onPointerCancel={(e) => {
-            pointerDown.current = false;
-            sendTouch(e, "up");
-          }}
-        />
+      <div className="mirror-body">
+        <div
+          className="mirror-stage"
+          ref={stageRef}
+          style={{ aspectRatio: meta ? `${meta.width} / ${meta.height}` : "9 / 16" }}
+        >
+          <canvas
+            ref={canvasRef}
+            className="mirror-canvas"
+            style={{ display: live ? "block" : "none" }}
+            onPointerDown={(e) => {
+              e.currentTarget.setPointerCapture(e.pointerId);
+              pointerDown.current = true;
+              sendTouch(e, "down");
+            }}
+            onPointerMove={(e) => {
+              if (pointerDown.current) sendTouch(e, "move");
+            }}
+            onPointerUp={(e) => {
+              pointerDown.current = false;
+              sendTouch(e, "up");
+            }}
+            onPointerCancel={(e) => {
+              pointerDown.current = false;
+              sendTouch(e, "up");
+            }}
+          />
+        </div>
+
+        {showAi && (
+          <div className="mirror-side">
+            <div className="ai-input-row">
+              <input
+                className="ai-goal"
+                placeholder="描述目标,如:打开设置并关闭蓝牙"
+                value={aiGoal}
+                spellCheck={false}
+                onChange={(e) => setAiGoal(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !aiRunning && live && aiGoal.trim()) void runAi();
+                }}
+                disabled={aiRunning}
+              />
+              {aiRunning ? (
+                <button className="btn rec on" onClick={stopAi}>
+                  ■ 停止
+                </button>
+              ) : (
+                <button className="btn primary" onClick={() => void runAi()} disabled={!live || !aiGoal.trim()}>
+                  ▶ 执行
+                </button>
+              )}
+            </div>
+            <div className="ai-log">
+              {aiLog.length === 0 ? (
+                <div className="muted small">还没有执行记录。填写目标后点「▶ 执行」。</div>
+              ) : (
+                aiLog.map((entry, i) => (
+                  <div key={i} className={`ai-log-line ${entry.kind}`}>
+                    {aiLogText(entry)}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
+        {showExport && (
+          <div className="mirror-side">
+            <div className="export-input-row">
+              <input
+                className="ai-goal"
+                placeholder="关键词过滤(可选,留空收集全部文字)"
+                value={exportKeyword}
+                spellCheck={false}
+                onChange={(e) => setExportKeyword(e.target.value)}
+                disabled={exportRunning}
+              />
+              <label className="termux-wait">
+                最多滚动
+                <input
+                  type="number"
+                  min={1}
+                  max={200}
+                  value={exportMaxScrolls}
+                  onChange={(e) => setExportMaxScrolls(Number(e.target.value) || 1)}
+                  disabled={exportRunning}
+                />
+                屏
+              </label>
+              <label className="termux-wait">
+                连续
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={exportStopAfter}
+                  onChange={(e) => setExportStopAfter(Number(e.target.value) || 1)}
+                  disabled={exportRunning}
+                />
+                屏无新内容则停
+              </label>
+              {exportRunning ? (
+                <button className="btn rec on" onClick={stopExport}>
+                  ■ 停止
+                </button>
+              ) : (
+                <button className="btn primary" onClick={() => void runExport()} disabled={!live}>
+                  ▶ 开始
+                </button>
+              )}
+            </div>
+            <div className="ai-log">
+              {exportLog.length === 0 ? (
+                <div className="muted small">
+                  还没有开始。会持续向下滚动、收集屏幕上的文字(不经过大模型),完成后弹出保存对话框导出为文件。
+                </div>
+              ) : (
+                exportLog.map((line, i) => (
+                  <div key={i} className="ai-log-line info">
+                    {line}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

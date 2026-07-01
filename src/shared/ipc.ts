@@ -10,6 +10,7 @@ import type { FlashRebootTarget } from "../main/services/flash.js";
 import type {
   AdbStatus,
   AiConfig,
+  AiConnectionTestResult,
   AiDecision,
   AiStepRequest,
   AppPackage,
@@ -24,6 +25,14 @@ import type {
   BatchTaskSpec,
   DeviceInfo,
   DeviceSummary,
+  FarmDevice,
+  FarmDeviceInput,
+  FarmJob,
+  FarmJobInput,
+  FarmRun,
+  FarmTemplate,
+  FarmTemplateInput,
+  PortalTree,
   FileEntry,
   BootInspection,
   ColorSpec,
@@ -63,6 +72,7 @@ export const IpcChannel = {
   DialogOpenApk: "dialog:open-apk",
   DialogOpenFile: "dialog:open-file",
   DialogSaveFile: "dialog:save-file",
+  ExportSaveText: "export:save-text",
   DownloadStart: "download:start",
   DownloadCancel: "download:cancel",
   ShellExec: "shell:exec",
@@ -93,6 +103,7 @@ export const IpcChannel = {
   AiConfigGet: "ai:config:get",
   AiConfigSet: "ai:config:set",
   AiStep: "ai:step",
+  AiTestConnection: "ai:test-connection",
   ModulesList: "modules:list",
   ModulesSetEnabled: "modules:set-enabled",
   ModulesSetRemoval: "modules:set-removal",
@@ -104,6 +115,18 @@ export const IpcChannel = {
   FlashReboot: "flash:reboot",
   FlashSideload: "flash:sideload",
   FlashExtract: "flash:extract",
+  FarmDevicesList: "farm:devices:list",
+  FarmDevicesAdd: "farm:devices:add",
+  FarmDevicesRemove: "farm:devices:remove",
+  FarmTemplatesList: "farm:templates:list",
+  FarmTemplatesSave: "farm:templates:save",
+  FarmTemplatesRemove: "farm:templates:remove",
+  FarmJobsList: "farm:jobs:list",
+  FarmJobsSave: "farm:jobs:save",
+  FarmJobsRemove: "farm:jobs:remove",
+  FarmJobsRunNow: "farm:jobs:run-now",
+  FarmRunsList: "farm:runs:list",
+  PortalTree: "portal:tree",
   // Events (main -> renderer)
   EvtDevicesChanged: "evt:devices-changed",
   EvtScrcpyPacket: "evt:scrcpy-packet",
@@ -115,6 +138,7 @@ export const IpcChannel = {
   EvtRootConfirm: "evt:root-confirm",
   EvtDownloadProgress: "evt:download-progress",
   EvtDownloadDone: "evt:download-done",
+  EvtFarmRunChanged: "evt:farm-run-changed",
 } as const;
 
 /**
@@ -156,6 +180,10 @@ export interface ControlApi {
     openFile(opts?: { title?: string; extensions?: string[] }): Promise<string | null>;
     /** Save-as picker; resolves to the chosen path or null if canceled. */
     saveFile(opts?: { title?: string; defaultName?: string }): Promise<string | null>;
+  };
+  export: {
+    /** Write text to a host-side path (e.g. the "读屏导出" result); overwrites if it exists. */
+    saveText(filePath: string, content: string): Promise<void>;
   };
   download: {
     /** Begin a resumable download; returns the id used for progress/cancel. */
@@ -274,5 +302,38 @@ export interface ControlApi {
     setConfig(config: AiConfig): Promise<AiConfig>;
     /** Ask the model for the next action given the goal, history, and screen. */
     step(req: AiStepRequest): Promise<AiDecision>;
+    /** Live-check a (possibly unsaved) config against its endpoint; also returns the model list. */
+    testConnection(config: AiConfig): Promise<AiConnectionTestResult>;
+  };
+  farm: {
+    devices: {
+      list(): Promise<FarmDevice[]>;
+      /** Register a device, or update its tags/note if already in the pool. */
+      add(input: FarmDeviceInput): Promise<FarmDevice>;
+      remove(serial: string): Promise<void>;
+    };
+    templates: {
+      list(): Promise<FarmTemplate[]>;
+      /** Create (no id) or update (id set); rejected if the body fails the safety guard. */
+      save(input: FarmTemplateInput): Promise<FarmTemplate>;
+      remove(id: string): Promise<void>;
+    };
+    jobs: {
+      list(): Promise<FarmJob[]>;
+      save(input: FarmJobInput): Promise<FarmJob>;
+      remove(id: string): Promise<void>;
+      /** Dispatch a job immediately regardless of its trigger; resolves with the finished run. */
+      runNow(id: string): Promise<FarmRun>;
+    };
+    runs: {
+      /** Most recent runs, newest first. */
+      list(limit?: number): Promise<FarmRun[]>;
+      /** Subscribe to run start/finish events; returns an unsubscribe fn. */
+      onChanged(cb: (run: FarmRun) => void): () => void;
+    };
+  };
+  portal: {
+    /** Read the current accessibility tree via the Portal app's ContentProvider. */
+    getTree(serial: string): Promise<PortalTree>;
   };
 }

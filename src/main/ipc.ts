@@ -29,13 +29,20 @@ import { findColorOnDevice, findImageOnDevice } from "./vision/index.js";
 import type { TaskQueue } from "./services/TaskQueue.js";
 import type { MacroStore } from "./services/automation.js";
 import type { AiConfigStore } from "./services/aiConfig.js";
-import { requestDecision } from "./services/aiAgent.js";
+import { requestDecision, testConnection } from "./services/aiAgent.js";
+import type { FarmService } from "./services/farm/index.js";
+import type { PortalClient } from "./services/portal/client.js";
+import { saveTextFile } from "./services/export.js";
 import type {
   AiConfig,
   AiStepRequest,
   BatchTask,
   BatchTaskSpec,
   ColorSpec,
+  FarmDeviceInput,
+  FarmJobInput,
+  FarmRun,
+  FarmTemplateInput,
   Macro,
   RebootTarget,
   RootSolution,
@@ -53,6 +60,8 @@ export function registerIpc(
   macros: MacroStore,
   scripts: ScriptStore,
   aiConfig: AiConfigStore,
+  farm: FarmService,
+  portal: PortalClient,
   getWindow: () => BrowserWindow | null,
 ): void {
   ipcMain.handle(IpcChannel.AdbStatus, () => adb.status());
@@ -294,6 +303,7 @@ export function registerIpc(
   ipcMain.handle(IpcChannel.AiStep, async (_e, req: AiStepRequest) =>
     requestDecision(await aiConfig.get(), req),
   );
+  ipcMain.handle(IpcChannel.AiTestConnection, (_e, config: AiConfig) => testConnection(config));
 
   // Root execution: gated state machine with a confirm round-trip. One run at a
   // time; the active runner receives the renderer's confirm responses.
@@ -314,11 +324,38 @@ export function registerIpc(
     rootRunner?.respond(id, ok);
   });
 
-  // Push device list / task changes to the renderer.
+  // Device farm scheduler (M7): pool, templates, jobs, runs.
+  ipcMain.handle(IpcChannel.FarmDevicesList, () => farm.devices.list());
+  ipcMain.handle(IpcChannel.FarmDevicesAdd, (_e, input: FarmDeviceInput) => farm.devices.add(input));
+  ipcMain.handle(IpcChannel.FarmDevicesRemove, (_e, serial: string) => farm.devices.remove(serial));
+
+  ipcMain.handle(IpcChannel.FarmTemplatesList, () => farm.templates.list());
+  ipcMain.handle(IpcChannel.FarmTemplatesSave, (_e, input: FarmTemplateInput) => farm.templates.save(input));
+  ipcMain.handle(IpcChannel.FarmTemplatesRemove, (_e, id: string) => farm.templates.remove(id));
+
+  ipcMain.handle(IpcChannel.FarmJobsList, () => farm.jobs.list());
+  ipcMain.handle(IpcChannel.FarmJobsSave, (_e, input: FarmJobInput) => farm.jobs.save(input));
+  ipcMain.handle(IpcChannel.FarmJobsRemove, (_e, id: string) => farm.jobs.remove(id));
+  ipcMain.handle(IpcChannel.FarmJobsRunNow, (_e, id: string) => farm.runJob(id));
+
+  ipcMain.handle(IpcChannel.FarmRunsList, (_e, limit?: number) => farm.runs.list(limit));
+
+  // Portal accessibility tree (M8): read-only, no action channel.
+  ipcMain.handle(IpcChannel.PortalTree, (_e, serial: string) => portal.getTree(serial));
+
+  // 读屏导出 (M9): write the collected text to a host-side file.
+  ipcMain.handle(IpcChannel.ExportSaveText, (_e, filePath: string, content: string) =>
+    saveTextFile(filePath, content),
+  );
+
+  // Push device list / task / farm-run changes to the renderer.
   manager.on("changed", (devices) => {
     getWindow()?.webContents.send(IpcChannel.EvtDevicesChanged, devices);
   });
   tasks.on("changed", (snapshot: BatchTask[]) => {
     getWindow()?.webContents.send(IpcChannel.EvtTasksChanged, snapshot);
+  });
+  farm.on("run-changed", (run: FarmRun) => {
+    getWindow()?.webContents.send(IpcChannel.EvtFarmRunChanged, run);
   });
 }

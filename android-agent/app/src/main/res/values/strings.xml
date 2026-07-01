@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AndroidControl Agent</string>
+    <string name="agent_channel_name">Remote device agent</string>
+    <string name="agent_notification_title">AndroidControl Agent is online</string>
+    <string name="accessibility_label">AndroidControl remote control</string>
+    <string name="accessibility_description">Allows AndroidControl to send taps, swipes, and navigation commands to this owned device.</string>
+</resources>

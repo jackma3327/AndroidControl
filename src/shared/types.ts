@@ -466,27 +466,126 @@ export interface TermuxScriptSummary {
   updatedAt: number;
 }
 
+// --- device farm scheduler (M7) -------------------------------------------
+
+/** A device registered in the farm pool. Online state is read live from
+ * DeviceManager, not stored here — this only records grouping metadata. */
+export interface FarmDevice {
+  serial: string;
+  tags: string[];
+  note?: string;
+  addedAt: number;
+}
+
+export interface FarmDeviceInput {
+  serial: string;
+  tags: string[];
+  note?: string;
+}
+
+/** Which execution path a template's body is dispatched through. */
+export type FarmTemplateKind = "shell" | "termuxScript" | "batchInstall" | "batchPush";
+
+/** A reusable task body; `{{var}}` placeholders are filled from FarmJob.params. */
+export interface FarmTemplate {
+  id: string;
+  name: string;
+  kind: FarmTemplateKind;
+  body: string;
+  /** batchPush only: remote destination dir. */
+  remoteDir?: string;
+  createdAt: number;
+}
+
+export interface FarmTemplateInput {
+  id?: string;
+  name: string;
+  kind: FarmTemplateKind;
+  body: string;
+  remoteDir?: string;
+}
+
+export type FarmTrigger = { kind: "manual" } | { kind: "interval"; everyMs: number };
+
+/** A scheduled (or manually-run) dispatch of one template to a device-tag group. */
+export interface FarmJob {
+  id: string;
+  name: string;
+  templateId: string;
+  params: Record<string, string>;
+  /** Devices whose tags intersect this list participate; empty = all pool devices. */
+  deviceTags: string[];
+  trigger: FarmTrigger;
+  concurrency: number;
+  enabled: boolean;
+  createdAt: number;
+  lastRunAt?: number;
+  nextRunAt?: number;
+}
+
+export interface FarmJobInput {
+  id?: string;
+  name: string;
+  templateId: string;
+  params: Record<string, string>;
+  deviceTags: string[];
+  trigger: FarmTrigger;
+  concurrency: number;
+  enabled: boolean;
+}
+
+export type FarmRunStatus = "pending" | "running" | "success" | "partial" | "error";
+
+/** One execution of a FarmJob across its matched devices. */
+export interface FarmRun {
+  id: string;
+  jobId: string;
+  jobName: string;
+  status: FarmRunStatus;
+  startedAt: number;
+  finishedAt?: number;
+  /** Per-device outcome, same shape/status semantics as batch tasks. */
+  tasks: BatchTask[];
+  /** Devices matched by tag but not dispatched (offline / unhealthy), with why. */
+  skipped: { serial: string; reason: string }[];
+}
+
 // --- AI agent: autonomous goal loop (OpenAI-compatible) ------------------
 
 /**
- * Connection settings for the vision LLM that drives the agent. Any
- * OpenAI-compatible chat endpoint works (official, local, or a relay);
- * the model must accept image content. Persisted in userData.
+ * Connection settings for the LLM that drives the agent. Any OpenAI-compatible
+ * chat endpoint works (official, local, or a relay). Persisted in userData.
  */
 export interface AiConfig {
-  /** OpenAI-compatible base URL, e.g. https://api.openai.com/v1. */
+  /** OpenAI-compatible base URL, e.g. https://api.deepseek.com/v1. */
   baseUrl: string;
   /** Bearer key. Stored in plaintext under userData — local desktop trust. */
   apiKey: string;
-  /** Vision-capable model id, e.g. gpt-4o. */
+  /** Model id, e.g. deepseek-chat or gpt-4o. */
   model: string;
   /** Safety cap on agent steps per run. Default 20. */
   maxSteps: number;
+  /**
+   * Whether `model` accepts image input. Text-only models (e.g. DeepSeek's
+   * hosted chat API) run the agent entirely off the Portal UI tree instead of
+   * a screenshot — see main/services/aiAgent.ts buildChatBody.
+   */
+  visionCapable: boolean;
+}
+
+/** Result of a live connection check against an AiConfig's endpoint. */
+export interface AiConnectionTestResult {
+  ok: boolean;
+  message: string;
+  /** Model ids available at this endpoint, when the check succeeds. */
+  models?: string[];
 }
 
 /** One action the model can ask the agent to perform on the device. */
 export type AiAction =
   | { type: "tap"; x: number; y: number }
+  /** Tap the PortalNode with this index from the step's uiTree (M8.2); resolved to a plain tap before execution. */
+  | { type: "tapElement"; index: number }
   | { type: "swipe"; x1: number; y1: number; x2: number; y2: number; durationMs?: number }
   /** Android KeyEvent keycode (e.g. 4=back, 3=home, 66=enter, 67=del). */
   | { type: "key"; keycode: number }
@@ -520,6 +619,15 @@ export interface AiStepRequest {
   history: AiHistoryEntry[];
   /** Current screen as a data URL (image/jpeg or image/png). */
   screenshot: string;
+  /** Portal accessibility tree for this step, when available (M8.2); omitted/empty falls back to vision-only prompting. */
+  uiTree?: PortalNode[];
+  /**
+   * Whether the soft keyboard is currently shown (from Portal's phone_state).
+   * Lets a text-only model tell "my tap already focused this field" from
+   * "it didn't" without guessing — otherwise it tends to re-tap forever
+   * instead of moving on to the text action.
+   */
+  keyboardVisible?: boolean;
 }
 
 // --- Resumable downloader -------------------------------------------------
@@ -578,4 +686,77 @@ export interface MacroSummary {
   eventCount: number;
   /** Wall-clock length in ms (the last event's offset). */
   durationMs: number;
+}
+
+// --- Portal accessibility tree (M8) ---------------------------------------
+
+/**
+ * Node shape as returned by the Portal app's ContentProvider (real-device
+ * verified 2026-07-01, see docs/PORTAL_AGENT_INTEGRATION.md §12): a nested
+ * tree with `bounds` as a "left, top, right, bottom" string, not an object.
+ * Only used internally while parsing; callers get the flattened PortalNode.
+ */
+export interface PortalRawNode {
+  index: number;
+  resourceId: string;
+  className: string;
+  text: string;
+  bounds: string;
+  children: PortalRawNode[];
+}
+
+export interface PortalRawState {
+  a11y_tree: PortalRawNode[];
+  phone_state: {
+    currentApp: string;
+    packageName: string;
+    activityName: string;
+    keyboardVisible: boolean;
+    isEditable: boolean;
+    focusedElement: { resourceId: string };
+  };
+}
+
+/** Flattened, model-facing node: device-pixel bounds, stable index to reference by. */
+export interface PortalNode {
+  index: number;
+  text?: string;
+  className?: string;
+  resourceId?: string;
+  bounds: { left: number; top: number; right: number; bottom: number };
+  /** Heuristic (resourceId present, or text distinct from className) — the raw tree has no real clickable flag. */
+  clickable: boolean;
+}
+
+export interface PortalTree {
+  /** Empty when the foreground window has no accessibility semantics (games/WebView/custom canvas UI). */
+  nodes: PortalNode[];
+  currentApp?: string;
+  /** From Portal's phone_state — whether the soft keyboard is currently shown. */
+  keyboardVisible?: boolean;
+  capturedAt: number;
+}
+
+// --- Screen export (M9): deterministic scroll + collect + save-to-file ----
+//
+// A mechanical alternative to the AI goal loop for "scroll through a feed and
+// collect all the text" style tasks: no LLM call, no per-step reasoning to go
+// wrong — just read the Portal tree, collect new text, swipe, repeat. Faster,
+// free, and more reliable than asking a model to do it action-by-action.
+
+export interface ScreenExportOptions {
+  /** Case-insensitive substring filter on collected text; empty/undefined = collect everything non-trivial. */
+  keyword?: string;
+  /** Hard cap on scroll iterations, regardless of whether new content is still appearing. */
+  maxScrolls: number;
+  /** Stop early after this many consecutive scrolls that added zero new items (reached the end / stuck). */
+  stopAfterNoNewItems: number;
+}
+
+export type ScreenExportStopReason = "maxScrolls" | "noNewContent" | "aborted" | "treeUnavailable";
+
+export interface ScreenExportResult {
+  items: string[];
+  scrolls: number;
+  stoppedReason: ScreenExportStopReason;
 }

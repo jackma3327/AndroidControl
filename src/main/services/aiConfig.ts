@@ -11,10 +11,11 @@ import path from "node:path";
 import type { AiConfig } from "../../shared/types.js";
 
 export const DEFAULT_AI_CONFIG: AiConfig = {
-  baseUrl: "https://api.openai.com/v1",
+  baseUrl: "https://api.deepseek.com/v1",
   apiKey: "",
-  model: "gpt-4o",
+  model: "deepseek-chat",
   maxSteps: 20,
+  visionCapable: false,
 };
 
 export class AiConfigStore {
@@ -41,14 +42,29 @@ export class AiConfigStore {
   }
 }
 
+/**
+ * Endpoints known to reject image content outright (confirmed: DeepSeek's
+ * hosted API returns 400 "unknown variant `image_url`, expected `text`").
+ * Used only to pick a sane default when a saved config predates the
+ * visionCapable field — an explicit save always wins over this guess.
+ */
+const KNOWN_TEXT_ONLY_BASE_URLS = ["https://api.deepseek.com/v1"];
+
 /** Coerce partial/foreign input onto the AiConfig shape with sane bounds. */
 function normalize(raw: unknown): AiConfig {
   const o = (raw ?? {}) as Partial<AiConfig>;
   const maxSteps = Number(o.maxSteps);
+  const baseUrl = (o.baseUrl ?? DEFAULT_AI_CONFIG.baseUrl).toString().trim().replace(/\/+$/, "");
   return {
-    baseUrl: (o.baseUrl ?? DEFAULT_AI_CONFIG.baseUrl).toString().trim().replace(/\/+$/, ""),
+    baseUrl,
     apiKey: (o.apiKey ?? "").toString().trim(),
     model: (o.model ?? DEFAULT_AI_CONFIG.model).toString().trim(),
     maxSteps: Number.isFinite(maxSteps) ? Math.min(100, Math.max(1, Math.round(maxSteps))) : DEFAULT_AI_CONFIG.maxSteps,
+    // A pre-M8.2 saved config has no visionCapable field at all. Default to
+    // true (preserve "always sent a screenshot") *unless* the baseUrl is a
+    // known text-only endpoint — otherwise an old DeepSeek config would keep
+    // sending images and hit the same 400 every single step.
+    visionCapable:
+      typeof o.visionCapable === "boolean" ? o.visionCapable : !KNOWN_TEXT_ONLY_BASE_URLS.includes(baseUrl),
   };
 }

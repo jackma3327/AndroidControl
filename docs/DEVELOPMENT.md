@@ -24,8 +24,12 @@
 | 自动化(找图找色) | M4 | ✅ 引擎+UI已建成(纯像素,非 OpenCV) | `src/main/vision/*` |
 | Root 向导(评估 + 状态机 + 执行) | L4 | ◐ 执行链已接入,待真机 + Magisk/固件源 | `src/main/root/*`, `src/renderer/tabs/AdvancedTab.tsx` |
 | 打包/签名/自动更新 | M6 | ◐ 配置/二进制解析/更新骨架已建成,待证书+随包二进制 | `electron-builder.yml`, `src/main/{bin,updater}.ts` |
+| 设备农场任务调度台(设备池/模板/手动+定时下发/看板) | M7.1-M7.3 | ✅ 已建成,已真机联调(shell + termuxScript 两条派发路径) | `src/shared/farm.ts`, `src/main/services/farm/*`, `src/renderer/tabs/FarmTab.tsx` |
+| Portal 无障碍树读取(读接口,不含动作通道) | M8.1 | ✅ 已建成,已真机联调(`content query`,无需端口转发) | `src/main/services/portal/*` |
+| AI agent 接入 UI 树(`tapElement`,树驱动定位) | M8.2 | ◐ 代码+单测已完成,待用户用 DeepSeek 真机实测 | `src/main/services/aiAgent.ts`, `src/renderer/automation/aiAgent.ts`, `src/shared/portal.ts` |
+| 设置面板重构(依赖检测/AI 设置/关于 子 Tab)+ AI provider 多选(DeepSeek 默认/OpenAI/自定义)+ 连接测试与模型下拉 | — | ✅ 已建成 | `src/renderer/SettingsModal.tsx`, `src/main/services/aiConfig.ts` |
 
-测试:`vitest` 149 个用例全过;`tsc --noEmit` 全绿;`electron-vite build` 三端打包通过。
+测试:`vitest` 254 个用例全过;`tsc --noEmit` 全绿;`electron-vite build` 三端打包通过。
 
 文档:开发主文档(本文)+ [自动化使用手册](AUTOMATION.md) + [打包发布手册](PACKAGING.md)。
 
@@ -49,6 +53,7 @@ src/
 │  ├─ types.ts              领域类型 DeviceInfo/ScrcpyControl/Macro/...
 │  ├─ macro.ts             宏序列化/校验/回放调度(纯函数,已测)
 │  ├─ script.ts            声明式脚本编译为定时事件(纯函数,已测)
+│  ├─ farm.ts              设备农场:模板安全审查/参数替换/健康评分/触发计时(纯函数,已测)
 │  └─ ipc.ts               IpcChannel 常量 + ControlApi 接口
 ├─ main/                    主进程(Node 能力)
 │  ├─ index.ts             应用生命周期 + 窗口 + 服务装配
@@ -70,6 +75,8 @@ src/
 │     ├─ batch.ts          BatchTaskSpec → 每设备任务的工厂 + 标签(已测)
 │     ├─ automation.ts     宏持久化 MacroStore + 文件名净化(已测)
 │     ├─ termux.ts         Termux 一键部署编排 + 纯计划/键入编码(已测)
+│     ├─ farm/             设备农场调度台(M7):pool/templates/jobs/runs 持久化 + FarmScheduler(复用 TaskQueue/termux,已测)
+│     ├─ portal/           Portal 无障碍树读取(M8):content query 剥壳/拍平/线性化(纯函数,已测)+ PortalClient
 │     └─ payload/          payload.bin manifest 解析(+ CLI)
 │  └─ root/                Root 向导(L4)
 │     ├─ profile.ts        DeviceProfiler:锁/分区/A-B(纯 buildRootProfile,已测)
@@ -105,7 +112,7 @@ src/
    │  ├─ coords.ts         群控坐标换算(纯函数,已测)
    │  └─ pool.ts           并发上限批量启动器
    ├─ automation/recorder.ts  Recorder(录制)+ MacroPlayer(定时回放/广播)
-   └─ tabs/                Info/Mirror/Files/Apps/Advanced/Group(群控网格)
+   └─ tabs/                Info/Mirror/Files/Apps/Advanced/Group(群控网格)/Farm(设备农场)
 ```
 
 **分层铁律**:渲染层无任何 Node/adb 直接访问,一切经 `window.api`(preload)→ IPC → 主进程。
