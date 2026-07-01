@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import type { TermuxScriptSummary, TermuxStep } from "../../shared/types.js";
+import { buildHermesDeepSeekConfigScript, buildHermesInstallScript } from "../termuxInstallers.js";
 import { useStickyState } from "../useStickyState.js";
 
 const DEFAULT_SCRIPT = [
@@ -30,6 +31,12 @@ export function TermuxTab({ serial, enabled }: { serial: string; enabled: boolea
   const [script, setScript] = useStickyState("termuxTab.script", DEFAULT_SCRIPT);
   const [waitSec, setWaitSec] = useStickyState("termuxTab.waitSec", 5);
   const [name, setName] = useStickyState("termuxTab.name", "");
+  const [deepSeekKey, setDeepSeekKey] = useStickyState("termuxTab.deepSeekKey", "");
+  const [deepSeekModel, setDeepSeekModel] = useStickyState("termuxTab.deepSeekModel", "deepseek-chat");
+  const [deepSeekBaseUrl, setDeepSeekBaseUrl] = useStickyState(
+    "termuxTab.deepSeekBaseUrl",
+    "https://api.deepseek.com/v1",
+  );
   const [saved, setSaved] = useState<TermuxScriptSummary[]>([]);
   const [steps, setSteps] = useState<TermuxStep[]>([]);
   const [busy, setBusy] = useState(false);
@@ -52,19 +59,51 @@ export function TermuxTab({ serial, enabled }: { serial: string; enabled: boolea
 
   if (!enabled) return <div className="muted">设备不可用,无法控制 Termux。</div>;
 
-  const run = async () => {
+  const runScript = async (body: string, done?: string) => {
     setBusy(true);
     setError(null);
     setStatus(null);
     setSteps([]);
     try {
-      const final = await window.api.termux.run({ serial, script, launchWaitSec: waitSec });
+      const final = await window.api.termux.run({ serial, script: body, launchWaitSec: waitSec });
       setSteps(final);
+      if (done) setStatus(done);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
+  };
+
+  const run = async () => {
+    await runScript(script);
+  };
+
+  const loadHermesInstaller = () => {
+    setScript(buildHermesInstallScript());
+    setName("hermes-agent-install");
+    setStatus("已填入 Hermes Agent 自动安装脚本。");
+  };
+
+  const installHermes = async () => {
+    const installer = buildHermesInstallScript();
+    setScript(installer);
+    setName("hermes-agent-install");
+    await runScript(installer, "Hermes Agent 安装脚本已启动。请查看 Termux 输出确认 doctor 结果。");
+  };
+
+  const configureDeepSeek = async () => {
+    const apiKey = deepSeekKey.trim();
+    if (!apiKey) {
+      setError("请先填写 DeepSeek API key。");
+      return;
+    }
+    const body = buildHermesDeepSeekConfigScript({
+      apiKey,
+      model: deepSeekModel,
+      baseUrl: deepSeekBaseUrl,
+    });
+    await runScript(body, "DeepSeek 配置脚本已启动。请查看 Termux 输出确认 doctor 结果。");
   };
 
   const save = async () => {
@@ -108,6 +147,53 @@ export function TermuxTab({ serial, enabled }: { serial: string; enabled: boolea
 
   return (
     <div className="termux-tab">
+      <section className="panel">
+        <h3>Hermes Agent 自动安装</h3>
+        <p className="muted small">
+          复用下方 Termux 执行管道,自动切换可用源、下载 Hermes 源码包、安装 Android
+          版 psutil 补丁并运行 <code>hermes doctor</code>。
+        </p>
+        <div className="toolbar">
+          <button onClick={loadHermesInstaller} disabled={busy}>
+            填入安装脚本
+          </button>
+          <button onClick={installHermes} disabled={busy}>
+            {busy ? "执行中…" : "安装 Hermes Agent"}
+          </button>
+        </div>
+      </section>
+
+      <section className="panel">
+        <h3>Hermes DeepSeek 配置</h3>
+        <p className="muted small">
+          将 key 写入 Hermes 的 <code>DEEPSEEK_API_KEY</code>,并把默认模型切到 DeepSeek。
+        </p>
+        <div className="toolbar">
+          <input
+            className="path-input"
+            type="password"
+            placeholder="DeepSeek API key"
+            value={deepSeekKey}
+            onChange={(e) => setDeepSeekKey(e.target.value)}
+          />
+          <input
+            className="path-input"
+            placeholder="模型"
+            value={deepSeekModel}
+            onChange={(e) => setDeepSeekModel(e.target.value)}
+          />
+          <input
+            className="path-input"
+            placeholder="Base URL"
+            value={deepSeekBaseUrl}
+            onChange={(e) => setDeepSeekBaseUrl(e.target.value)}
+          />
+          <button onClick={configureDeepSeek} disabled={busy || !deepSeekKey.trim()}>
+            {busy ? "执行中…" : "配置 DeepSeek"}
+          </button>
+        </div>
+      </section>
+
       <section className="panel">
         <h3>Termux 命令执行</h3>
         <p className="muted small">

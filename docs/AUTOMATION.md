@@ -152,7 +152,15 @@ install → push → chmod → launch → wait → inject
 脚本框默认模板里 `openclaw` 是**占位**:请替换为你实际要执行的确切命令。
 (注:常见的 "OpenClaw" 是 1997 游戏《Captain Claw》的开源重制 C++ 程序,并非现成 Termux 包;以你的真实需求命令为准。)
 
-### 3.5 排错
+### 3.5 Hermes Agent 自动安装
+
+「Termux」页内置了 Hermes Agent 自动安装入口:自动选择 Termux 源、下载 Hermes 源码包、处理 Android `psutil` 补丁、安装 `.[termux]` bundle,并在最后运行 `hermes version` / `hermes doctor`。
+
+同页还提供「Hermes DeepSeek 配置」:填写 DeepSeek API key 后,会写入 `DEEPSEEK_API_KEY`,设置 `model.provider=deepseek`、`model.default=deepseek-chat`,并运行 `hermes doctor` 验证 DeepSeek 连通性。
+
+实际真机流程、失败恢复与后续配置见 [HERMES_TERMUX_INSTALL.md](HERMES_TERMUX_INSTALL.md)。
+
+### 3.6 排错
 
 | 现象 | 原因 / 处理 |
 |---|---|
@@ -161,7 +169,7 @@ install → push → chmod → launch → wait → inject
 | 键入乱码/缺字符 | 尽量把内容都放进脚本文件,不要依赖在终端里键入复杂字符(注入行刻意保持简单)。 |
 | chmod/launch 失败 | 看步骤详情里的 stderr;确认包名(默认 `com.termux`)与实际一致。 |
 
-### 3.6 已知限制与后续(root 路径)
+### 3.7 已知限制与后续(root 路径)
 
 - 当前是**免 root**方案,`wait` 的定时本质上是"尽力而为",非确定性。
 - 若设备**已 root**,后续可加一条确定性路径:直接写 `~/.termux/termux.properties`(`allow-external-apps=true`),改用 Termux 的 `RUN_COMMAND` intent 触发执行——无首启竞态、无需模拟键入。
