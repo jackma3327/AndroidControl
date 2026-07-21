@@ -2,8 +2,9 @@
  * One-tap Termux deployment (automation).
  *
  * Drives a fixed pipeline on a single device: install the Termux APK, push the
- * user's script to a shell-readable path, launch Termux, wait out the first-run
- * bootstrap, then inject a single `bash <script>` line via simulated keystrokes.
+ * user's script to a shell-readable path, optionally stage host-downloaded
+ * artifacts, launch Termux, wait out the first-run bootstrap, then inject a
+ * single `bash <script>` line via simulated keystrokes.
  *
  * Why this shape (no root assumed):
  *  - The script body is pushed as a file and run by name, so the only thing we
@@ -25,7 +26,12 @@ import os from "node:os";
 import path from "node:path";
 
 import type { AdbClient } from "../adb/AdbClient.js";
-import type { TermuxDeploySpec, TermuxRunSpec, TermuxStep } from "../../shared/types.js";
+import type {
+  TermuxArtifactSpec,
+  TermuxDeploySpec,
+  TermuxRunSpec,
+  TermuxStep,
+} from "../../shared/types.js";
 import { install } from "./apps.js";
 import { push } from "./files.js";
 
@@ -126,10 +132,14 @@ export async function deployTermux(
   const localScript = path.join(os.tmpdir(), path.basename(REMOTE_SCRIPT));
   if (
     !(await run("push", async () => {
-      await fs.writeFile(localScript, normalizeScript(spec.script), "utf8");
-      const r = await push(adb, spec.serial, localScript, path.posix.dirname(REMOTE_SCRIPT));
-      if (!r.ok) throw new Error(r.message);
-      return r.message;
+      try {
+        await fs.writeFile(localScript, normalizeScript(spec.script), "utf8");
+        const r = await push(adb, spec.serial, localScript, path.posix.dirname(REMOTE_SCRIPT));
+        if (!r.ok) throw new Error(r.message);
+        return r.message;
+      } finally {
+        await fs.rm(localScript, { force: true }).catch(() => undefined);
+      }
     }))
   ) {
     return steps;
@@ -180,10 +190,12 @@ export async function deployTermux(
 /** Ordered step list for the run pipeline (deploy minus install). Pure. */
 export function buildRunPlan(spec: TermuxRunSpec): TermuxStep[] {
   const waitSec = spec.launchWaitSec ?? DEFAULT_RUN_WAIT_SEC;
+  const artifacts = termuxArtifacts(spec);
   const step = (id: string, label: string): TermuxStep => ({ id, label, status: "pending" });
   return [
     step("push", "推送脚本到设备"),
     step("chmod", "赋予脚本可读权限"),
+    ...(artifacts.length > 0 ? [step("artifacts", `预置安装资源(${artifacts.length}个)`)] : []),
     step("launch", "切到 Termux 前台"),
     step("wait", `等待 Termux 就绪(${waitSec}s)`),
     step("inject", "键入命令并回车"),
@@ -193,8 +205,10 @@ export function buildRunPlan(spec: TermuxRunSpec): TermuxStep[] {
 /**
  * Run a script inside an already-installed Termux: stage it at a shell-readable
  * path, bring Termux to the foreground, wait briefly, then type one `bash
- * <path>` line + Enter. Same fragile keystroke trick as the deploy; assumes
- * Termux is installed and the terminal is at a fresh prompt.
+ * <path>` line + Enter. When requested, host-downloaded artifacts are pushed
+ * before launch so the script can consume them from /data/local/tmp. Same
+ * fragile keystroke trick as the deploy; assumes Termux is installed and the
+ * terminal is at a fresh prompt.
  */
 export async function runTermuxScript(
   adb: AdbClient,
@@ -204,6 +218,7 @@ export async function runTermuxScript(
   const steps = buildRunPlan(spec);
   const pkg = spec.packageName?.trim() || DEFAULT_PACKAGE;
   const waitMs = (spec.launchWaitSec ?? DEFAULT_RUN_WAIT_SEC) * 1000;
+  const artifacts = termuxArtifacts(spec);
 
   const byId = new Map(steps.map((s) => [s.id, s]));
   const emit = (): void => onProgress(steps.map((s) => ({ ...s })));
@@ -228,10 +243,14 @@ export async function runTermuxScript(
   const localScript = path.join(os.tmpdir(), path.basename(REMOTE_SCRIPT));
   if (
     !(await run("push", async () => {
-      await fs.writeFile(localScript, normalizeScript(spec.script), "utf8");
-      const r = await push(adb, spec.serial, localScript, path.posix.dirname(REMOTE_SCRIPT));
-      if (!r.ok) throw new Error(r.message);
-      return r.message;
+      try {
+        await fs.writeFile(localScript, normalizeScript(spec.script), "utf8");
+        const r = await push(adb, spec.serial, localScript, path.posix.dirname(REMOTE_SCRIPT));
+        if (!r.ok) throw new Error(r.message);
+        return r.message;
+      } finally {
+        await fs.rm(localScript, { force: true }).catch(() => undefined);
+      }
     }))
   ) {
     return steps;
@@ -243,6 +262,13 @@ export async function runTermuxScript(
       if (r.code !== 0) throw new Error(r.stderr.trim() || `chmod exit ${r.code}`);
       return "chmod 644";
     }))
+  ) {
+    return steps;
+  }
+
+  if (
+    artifacts.length > 0 &&
+    !(await run("artifacts", async () => stageTermuxArtifacts(adb, spec.serial, artifacts)))
   ) {
     return steps;
   }
@@ -281,6 +307,69 @@ export async function runTermuxScript(
 export function normalizeScript(body: string): string {
   const trimmed = body.replace(/\r\n/g, "\n").trimEnd();
   return trimmed === "" ? "\n" : `${trimmed}\n`;
+}
+
+function termuxArtifacts(spec: TermuxRunSpec): TermuxArtifactSpec[] {
+  return (spec.artifacts ?? []).filter((artifact) => artifact.url.trim() && artifact.remotePath.trim());
+}
+
+async function stageTermuxArtifacts(
+  adb: AdbClient,
+  serial: string,
+  artifacts: TermuxArtifactSpec[],
+): Promise<string> {
+  const staged: string[] = [];
+  const warnings: string[] = [];
+  for (const artifact of artifacts) {
+    const remotePath = artifact.remotePath.trim();
+    const remoteName = path.posix.basename(remotePath);
+    let tmpDir: string | null = null;
+    try {
+      const remoteDir = path.posix.dirname(remotePath);
+      if (!remoteName || remoteName === "." || remoteName === "/") {
+        throw new Error(`invalid artifact remote path: ${remotePath}`);
+      }
+
+      tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "androidcontrol-termux-artifact-"));
+      const localPath = path.join(tmpDir, remoteName);
+      await downloadToFile(artifact.url.trim(), localPath);
+
+      const pushed = await push(adb, serial, localPath, remoteDir);
+      if (!pushed.ok) throw new Error(pushed.message);
+
+      const chmod = await adb.shell(serial, `chmod 644 ${shellQuote(remotePath)}`);
+      if (chmod.code !== 0) throw new Error(chmod.stderr.trim() || `artifact chmod exit ${chmod.code}`);
+
+      staged.push(remoteName);
+    } catch (e) {
+      const detail = e instanceof Error ? e.message : String(e);
+      warnings.push(`${remoteName || remotePath}: ${detail}`);
+    } finally {
+      if (tmpDir) await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+
+  if (warnings.length === 0) return `已预置 ${staged.join(", ")}`;
+  if (staged.length > 0) {
+    return `已预置 ${staged.join(", ")}; 部分预置失败,继续执行: ${warnings.join("; ")}`;
+  }
+  return `预置失败,继续执行: ${warnings.join("; ")}`;
+}
+
+async function downloadToFile(url: string, localPath: string): Promise<void> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10 * 60 * 1000);
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) throw new Error(`download failed: HTTP ${response.status}`);
+    await fs.writeFile(localPath, Buffer.from(await response.arrayBuffer()));
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
 function sleep(ms: number): Promise<void> {

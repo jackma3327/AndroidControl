@@ -166,6 +166,17 @@ describe("encodeControl", () => {
     expect([...encodeControl({ kind: "backOrScreenOn", action: "up" })]).toEqual([4, 1]);
   });
 
+  it("encodes a set-clipboard event with paste flag and UTF-8 length", () => {
+    const buf = encodeControl({ kind: "setClipboard", text: "你好", paste: true });
+    const textBytes = Buffer.from("你好", "utf8"); // 6 bytes
+    expect(buf).toHaveLength(14 + textBytes.length);
+    expect(buf.readUInt8(0)).toBe(9); // TYPE_SET_CLIPBOARD
+    expect(buf.readBigUInt64BE(1)).toBe(0n); // sequence: no ack
+    expect(buf.readUInt8(9)).toBe(1); // paste
+    expect(buf.readUInt32BE(10)).toBe(textBytes.length);
+    expect(buf.subarray(14)).toEqual(textBytes);
+  });
+
   it("encodes a scroll event (21 bytes) with i16fp scroll", () => {
     const buf = encodeControl({
       kind: "scroll",

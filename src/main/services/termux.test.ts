@@ -1,5 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
+import { describe, expect, it, vi } from "vitest";
+
+import type { AdbClient } from "../adb/AdbClient.js";
 import type { TermuxDeploySpec, TermuxRunSpec } from "../../shared/types.js";
 import {
   DEFAULT_PACKAGE,
@@ -10,6 +15,7 @@ import {
   injectLine,
   launchCommand,
   normalizeScript,
+  runTermuxScript,
   termuxPackage,
   toInputText,
 } from "./termux.js";
@@ -73,6 +79,22 @@ describe("buildRunPlan", () => {
     expect(plan.every((s) => s.status === "pending")).toBe(true);
   });
 
+  it("adds an artifact staging step when host-pushed resources are requested", () => {
+    const plan = buildRunPlan(
+      runSpec({
+        artifacts: [
+          {
+            url: "https://example.com/hermes-agent-main.tar.gz",
+            remotePath: "/data/local/tmp/hermes-agent-main.tar.gz",
+          },
+        ],
+      }),
+    );
+
+    expect(plan.map((s) => s.id)).toEqual(["push", "chmod", "artifacts", "launch", "wait", "inject"]);
+    expect(plan.find((s) => s.id === "artifacts")!.label).toContain("1");
+  });
+
   it("defaults the wait to DEFAULT_RUN_WAIT_SEC and honors overrides", () => {
     expect(buildRunPlan(runSpec()).find((s) => s.id === "wait")!.label).toContain(
       `${DEFAULT_RUN_WAIT_SEC}s`,
@@ -91,5 +113,66 @@ describe("normalizeScript", () => {
 
   it("returns a bare newline for an empty body", () => {
     expect(normalizeScript("   ")).toBe("\n");
+  });
+});
+
+describe("runTermuxScript artifact staging", () => {
+  it("continues to launch the script when optional artifact prefetch fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new Error("network down");
+      }),
+    );
+    const exec = vi.fn(async (..._args: unknown[]) => ({ code: 0, stdout: "", stderr: "" }));
+    const shell = vi.fn(async (_serial: string, _command: string) => ({ code: 0, stdout: "", stderr: "" }));
+    const adb = { exec, shell } as unknown as AdbClient;
+
+    try {
+      const steps = await runTermuxScript(
+        adb,
+        {
+          serial: "abc",
+          script: "echo hi",
+          launchWaitSec: 0,
+          artifacts: [
+            {
+              url: "https://example.com/hermes-agent-main.tar.gz",
+              remotePath: "/data/local/tmp/hermes-agent-main.tar.gz",
+            },
+          ],
+        },
+        () => {},
+      );
+
+      expect(steps.map((s) => s.status)).toEqual([
+        "success",
+        "success",
+        "success",
+        "success",
+        "success",
+        "success",
+      ]);
+      expect(steps.find((s) => s.id === "artifacts")!.detail).toContain("继续执行");
+      expect(
+        shell.mock.calls.some(
+          ([serial, command]) => serial === "abc" && String(command).startsWith("monkey -p com.termux"),
+        ),
+      ).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("removes the host-side temporary script after pushing it", async () => {
+    const localScript = path.join(os.tmpdir(), path.basename(REMOTE_SCRIPT));
+    await fs.rm(localScript, { force: true });
+    const exec = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+    const shell = vi.fn(async (_serial: string, _command: string) => ({ code: 0, stdout: "", stderr: "" }));
+    const adb = { exec, shell } as unknown as AdbClient;
+
+    await runTermuxScript(adb, { serial: "abc", script: "echo secret", launchWaitSec: 0 }, () => {});
+
+    await expect(fs.access(localScript)).rejects.toThrow();
   });
 });

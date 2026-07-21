@@ -33,6 +33,13 @@ describe("linearizeTree", () => {
     expect(linearizeTree([])).toBe("(no interactive elements found)");
   });
 
+  it("appends a short resource id when present", () => {
+    const out = linearizeTree([
+      node({ index: 4, className: "Button", text: "发送", resourceId: "com.tencent.mm:id/send_btn" }),
+    ]);
+    expect(out).toBe('[4] Button "发送" id=send_btn (50,50)');
+  });
+
   it("handles missing className/text gracefully", () => {
     expect(linearizeTree([node({ index: 3, className: undefined, text: undefined })])).toBe('[3] ? "" (50,50)');
   });

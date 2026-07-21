@@ -1,12 +1,36 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { AiAction, MacroSummary, ScrcpyControl, ScrcpyMeta, ScreenExportStopReason } from "../../shared/types.js";
+import type {
+  AiAction,
+  AiConfigStatus,
+  MacroSummary,
+  PortalTree,
+  ScrcpyControl,
+  ScrcpyMeta,
+  ScreenExportStopReason,
+} from "../../shared/types.js";
 import { ScrcpyPlayer } from "../scrcpy/player.js";
 import { MacroPlayer, Recorder } from "../automation/recorder.js";
-import { runAiAgent, sleep, type AiLogEntry } from "../automation/aiAgent.js";
+import {
+  runAiAgent,
+  sleep,
+  type AiBeforeExecuteResult,
+  type AiLogEntry,
+  type ScreenshotFrame,
+} from "../automation/aiAgent.js";
+import { detectXiangqiBoard } from "../automation/xiangqiBoard.js";
 import { runScreenExport } from "../automation/screenExport.js";
 import { parseScript, scriptToMacro } from "../../shared/script.js";
 import { useStickyState } from "../useStickyState.js";
+import {
+  AiPanel,
+  DeviceLogPanel,
+  ExportPanel,
+  MirrorSettingsPanel,
+  type AiPendingConfirm,
+  type AiPortalStatus,
+  type AiRunRecord,
+} from "./mirrorPanels.js";
 
 /** Starter script template sized to the live device, shown when the editor opens. */
 function sampleScript(name: string, width: number, height: number): string {
@@ -52,6 +76,14 @@ function describeAction(a: AiAction): string {
       return `点击 (${a.x}, ${a.y})`;
     case "tapElement":
       return `点击控件 #${a.index}`;
+    case "xiangqiTap":
+      return `点击象棋格点 (${a.col}, ${a.row})`;
+    case "xiangqiMove":
+      return `移动象棋 (${a.from.col}, ${a.from.row}) → (${a.to.col}, ${a.to.row})`;
+    case "longPress":
+      return `长按 (${a.x}, ${a.y})`;
+    case "scroll":
+      return `滚动${{ up: "向上", down: "向下", left: "向左", right: "向右" }[a.direction]}`;
     case "swipe":
       return `滑动 (${a.x1}, ${a.y1}) → (${a.x2}, ${a.y2})`;
     case "key":
@@ -76,14 +108,32 @@ const KEYCODE_VOLUME_DOWN = 25;
 const KEYCODE_VOLUME_MUTE = 164;
 const KEYCODE_SYSRQ = 120; // screenshot on stock Android
 
-/** Initial-rotation / orientation-lock options for the capture. */
-const ORIENTATION_OPTIONS: { value: number; label: string }[] = [
-  { value: -1, label: "自动(不锁定)" },
-  { value: 0, label: "锁定 0°" },
-  { value: 1, label: "锁定 90°" },
-  { value: 2, label: "锁定 180°" },
-  { value: 3, label: "锁定 270°" },
-];
+// scrcpy caps a control message at 256 KiB; leave room for the 14-byte set-clipboard header.
+const CLIPBOARD_MAX_BYTES = 262144 - 14;
+const DEFAULT_LOG_PACKAGE = "com.yunpeng.tire_rescue_user";
+const MAX_LOG_LINES = 2_000;
+
+const EXPORT_STOP_REASON_LABEL: Record<ScreenExportStopReason, string> = {
+  maxScrolls: "已达到最大滚动次数",
+  noNewContent: "连续多屏没有新内容,判断已经到底",
+  aborted: "已手动停止",
+  treeUnavailable: "读取不到无障碍树(Portal 未安装/未开无障碍权限,或这页没有可读的控件),无法导出",
+};
+
+function aiProviderLabel(config: Pick<AiConfigStatus, "baseUrl">): string {
+  const base = config.baseUrl.toLowerCase();
+  if (base.includes("deepseek")) return "DeepSeek";
+  if (base.includes("openai")) return "OpenAI";
+  if (base.includes("siliconflow")) return "硅基流动";
+  if (base.includes("localhost") || base.includes("127.0.0.1")) return "本地模型";
+  return "自定义接口";
+}
+
+function portalStatusFromTree(tree: PortalTree): AiPortalStatus {
+  const app = tree.currentApp ? ` · ${tree.currentApp}` : "";
+  const keyboard = tree.keyboardVisible === undefined ? "" : ` · 键盘${tree.keyboardVisible ? "开" : "关"}`;
+  return { state: tree.nodes.length > 0 ? "ok" : "warn", text: `Portal ${tree.nodes.length} 个控件${app}${keyboard}` };
+}
 
 export function MirrorTab({ serial, enabled }: { serial: string; enabled: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -95,6 +145,8 @@ export function MirrorTab({ serial, enabled }: { serial: string; enabled: boolea
   const recorderRef = useRef(new Recorder());
   const macroPlayerRef = useRef<MacroPlayer | null>(null);
   const aiAbort = useRef(false);
+  const aiRunIdRef = useRef<number | null>(null);
+  const aiPendingConfirmRef = useRef<AiPendingConfirm | null>(null);
   const exportAbort = useRef(false);
 
   const [status, setStatus] = useState<Status>("idle");
@@ -108,9 +160,27 @@ export function MirrorTab({ serial, enabled }: { serial: string; enabled: boolea
   const [showScript, setShowScript] = useState(false);
   const [scriptText, setScriptText] = useState("");
   const [showAi, setShowAi] = useState(false);
+  const [showLogs, setShowLogs] = useState(false);
+  const logSessionRef = useRef<string | null>(null);
+  const [logRunning, setLogRunning] = useState(false);
+  const [logPid, setLogPid] = useState<number | null>(null);
+  const [logPackage, setLogPackage] = useStickyState("mirror.log.package", DEFAULT_LOG_PACKAGE);
+  const [logFilter, setLogFilter] = useState("");
+  const [logOnlyHttp, setLogOnlyHttp] = useStickyState("mirror.log.onlyHttp", true);
+  const [logLines, setLogLines] = useState<string[]>([]);
+  const [logError, setLogError] = useState<string | null>(null);
   const [aiGoal, setAiGoal] = useState("");
   const [aiRunning, setAiRunning] = useState(false);
   const [aiLog, setAiLog] = useState<AiLogEntry[]>([]);
+  const [aiRuns, setAiRuns] = useState<AiRunRecord[]>([]);
+  const [aiPendingConfirm, setAiPendingConfirm] = useState<AiPendingConfirm | null>(null);
+  const [aiConfirmEachStep, setAiConfirmEachStep] = useStickyState("mirror.ai.confirmEachStep", false);
+  const [aiConfirmPermissionRisk, setAiConfirmPermissionRisk] = useStickyState("mirror.ai.confirmPermissionRisk", true);
+  const [aiConfigStatus, setAiConfigStatus] = useState<AiConfigStatus | null>(null);
+  const [aiPortalStatus, setAiPortalStatus] = useState<AiPortalStatus>({
+    state: "unknown",
+    text: "Portal 未检测",
+  });
 
   // 读屏导出(M9): deterministic scroll + collect + save, no LLM call.
   const [showExport, setShowExport] = useState(false);
@@ -119,6 +189,7 @@ export function MirrorTab({ serial, enabled }: { serial: string; enabled: boolea
   const [exportStopAfter, setExportStopAfter] = useStickyState("mirror.export.stopAfter", 2);
   const [exportRunning, setExportRunning] = useState(false);
   const [exportLog, setExportLog] = useState<string[]>([]);
+  const [exportPreviewText, setExportPreviewText] = useState("");
 
   // 投屏设置 — capture/encoding options, persisted across tab switches.
   // These are launch-time scrcpy options, so changing them restarts the stream.
@@ -129,6 +200,14 @@ export function MirrorTab({ serial, enabled }: { serial: string; enabled: boolea
   const [stayAwake, setStayAwake] = useStickyState("mirror.stayAwake", false);
   const [lockOrientation, setLockOrientation] = useStickyState("mirror.lockOrientation", -1);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  // Transient feedback for Mac→phone clipboard sends.
+  const [clipTip, setClipTip] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!clipTip) return;
+    const t = setTimeout(() => setClipTip(null), 3000);
+    return () => clearTimeout(t);
+  }, [clipTip]);
 
   const refreshMacros = useCallback(() => {
     void window.api.automation.list().then((list) => {
@@ -139,6 +218,51 @@ export function MirrorTab({ serial, enabled }: { serial: string; enabled: boolea
 
   useEffect(() => refreshMacros(), [refreshMacros]);
 
+  const stopLogs = useCallback(() => {
+    const id = logSessionRef.current;
+    logSessionRef.current = null;
+    setLogRunning(false);
+    setLogPid(null);
+    if (id) void window.api.logcat.stop(id);
+  }, []);
+
+  const startLogs = useCallback(async () => {
+    stopLogs();
+    setLogError(null);
+    try {
+      const result = await window.api.logcat.start(serial, logPackage.trim());
+      logSessionRef.current = result.sessionId;
+      setLogPid(result.pid);
+      setLogRunning(true);
+      setLogLines((items) => [
+        ...items,
+        `--- 开始采集 ${result.packageName}（PID ${result.pid}）---`,
+      ].slice(-MAX_LOG_LINES));
+    } catch (e) {
+      setLogError(e instanceof Error ? e.message : String(e));
+    }
+  }, [logPackage, serial, stopLogs]);
+
+  useEffect(() => {
+    const offLine = window.api.logcat.onLine((line) => {
+      if (line.sessionId !== logSessionRef.current) return;
+      setLogLines((items) => [...items, line.text].slice(-MAX_LOG_LINES));
+    });
+    const offClosed = window.api.logcat.onClosed((info) => {
+      if (info.sessionId !== logSessionRef.current) return;
+      logSessionRef.current = null;
+      setLogRunning(false);
+      setLogPid(null);
+      setLogLines((items) => [...items, `--- ${info.reason} ---`].slice(-MAX_LOG_LINES));
+    });
+    return () => {
+      offLine();
+      offClosed();
+    };
+  }, []);
+
+  useEffect(() => () => stopLogs(), [serial, stopLogs]);
+
   const stop = useCallback(() => {
     const id = sessionRef.current;
     if (id) void window.api.scrcpy.stop(id);
@@ -148,6 +272,9 @@ export function MirrorTab({ serial, enabled }: { serial: string; enabled: boolea
     macroPlayerRef.current?.stop();
     macroPlayerRef.current = null;
     aiAbort.current = true;
+    aiPendingConfirmRef.current?.resolve("stop");
+    aiPendingConfirmRef.current = null;
+    setAiPendingConfirm(null);
     exportAbort.current = true;
     setStatus("idle");
     setMeta(null);
@@ -246,6 +373,34 @@ export function MirrorTab({ serial, enabled }: { serial: string; enabled: boolea
     emit(id, { kind: "backOrScreenOn", action: "down" });
     emit(id, { kind: "backOrScreenOn", action: "up" });
   }, [emit]);
+
+  // Push the Mac clipboard text to the phone over the scrcpy control socket.
+  // paste=true also injects a PASTE key so it lands in the focused input.
+  const sendMacClipboard = useCallback(
+    async (paste: boolean) => {
+      const id = sessionRef.current;
+      if (!id) return;
+      let text: string;
+      try {
+        text = await navigator.clipboard.readText();
+      } catch (e) {
+        setClipTip(`读取 Mac 剪贴板失败:${e instanceof Error ? e.message : String(e)}`);
+        return;
+      }
+      if (!text) {
+        setClipTip("Mac 剪贴板为空或不是文本");
+        return;
+      }
+      let truncated = false;
+      while (new TextEncoder().encode(text).length > CLIPBOARD_MAX_BYTES) {
+        text = text.slice(0, Math.floor(text.length * 0.9));
+        truncated = true;
+      }
+      emit(id, { kind: "setClipboard", text, paste });
+      setClipTip((paste ? "已粘贴到手机" : "已同步到手机剪贴板") + (truncated ? "(内容过长,已截断)" : ""));
+    },
+    [emit],
+  );
 
   // Screen orientation via device settings (accelerometer + forced rotation).
   // 0 = 自动(重力感应); 1 = 锁竖屏; 2 = 锁横屏.
@@ -360,8 +515,9 @@ export function MirrorTab({ serial, enabled }: { serial: string; enabled: boolea
     else void el.requestFullscreen();
   }, []);
 
-  // Grab the current frame as a downscaled JPEG data URL for the vision model.
-  const screenshot = useCallback((): string | null => {
+  // Grab the current frame as a downscaled JPEG plus its actual image size; the
+  // agent maps model coordinates from this image space back to the live stream.
+  const screenshot = useCallback((): ScreenshotFrame | null => {
     const canvas = canvasRef.current;
     if (!canvas || canvas.width === 0) return null;
     const maxDim = 1024;
@@ -374,8 +530,38 @@ export function MirrorTab({ serial, enabled }: { serial: string; enabled: boolea
     const ctx = off.getContext("2d");
     if (!ctx) return null;
     ctx.drawImage(canvas, 0, 0, w, h);
-    return off.toDataURL("image/jpeg", 0.7);
+    const xiangqiBoard = detectXiangqiBoard(ctx.getImageData(0, 0, w, h));
+    return { dataUrl: off.toDataURL("image/jpeg", 0.7), width: w, height: h, xiangqiBoard: xiangqiBoard ?? undefined };
   }, []);
+
+  const readPortalTree = useCallback(async (): Promise<PortalTree> => {
+    try {
+      const tree = await window.api.portal.getTree(serial);
+      setAiPortalStatus(portalStatusFromTree(tree));
+      return tree;
+    } catch {
+      setAiPortalStatus({
+        state: "bad",
+        text: "Portal 不可用",
+      });
+      return { nodes: [], capturedAt: 0 };
+    }
+  }, [serial]);
+
+  const refreshAiStatus = useCallback(async () => {
+    try {
+      const cfg = await window.api.ai.getStatus();
+      setAiConfigStatus(cfg);
+    } catch {
+      setAiConfigStatus(null);
+    }
+    void readPortalTree();
+  }, [readPortalTree]);
+
+  useEffect(() => {
+    if (!showAi || status !== "running") return;
+    void refreshAiStatus();
+  }, [showAi, status, refreshAiStatus]);
 
   // Perform one AI action on the device, reusing the live control channel.
   const executeAiAction = useCallback(
@@ -385,29 +571,56 @@ export function MirrorTab({ serial, enabled }: { serial: string; enabled: boolea
       if (!id || !m) throw new Error("镜像未运行。");
       const touch = (x: number, y: number, a: "down" | "up" | "move") =>
         window.api.scrcpy.control(id, { kind: "touch", action: a, x, y, width: m.width, height: m.height });
+      const swipeGesture = async (x1: number, y1: number, x2: number, y2: number, durationMs: number) => {
+        const dur = Math.max(100, durationMs);
+        const steps = Math.max(2, Math.round(dur / 16));
+        await touch(x1, y1, "down");
+        for (let i = 1; i <= steps; i++) {
+          const t = i / steps;
+          await touch(Math.round(x1 + (x2 - x1) * t), Math.round(y1 + (y2 - y1) * t), "move");
+          await sleep(dur / steps);
+        }
+        await touch(x2, y2, "up");
+      };
       switch (action.type) {
         case "tap":
           await touch(action.x, action.y, "down");
           await sleep(60);
           await touch(action.x, action.y, "up");
           break;
+        case "longPress":
+          await touch(action.x, action.y, "down");
+          await sleep(650);
+          await touch(action.x, action.y, "up");
+          break;
         case "tapElement":
           // The agent loop always resolves tapElement to a plain tap before calling execute().
           throw new Error("tapElement 应已在 agent 循环中解析为 tap,不应到达执行层。");
-        case "swipe": {
-          const dur = Math.max(100, action.durationMs ?? 300);
-          const steps = Math.max(2, Math.round(dur / 16));
-          await touch(action.x1, action.y1, "down");
-          for (let i = 1; i <= steps; i++) {
-            const t = i / steps;
-            await touch(
-              Math.round(action.x1 + (action.x2 - action.x1) * t),
-              Math.round(action.y1 + (action.y2 - action.y1) * t),
-              "move",
-            );
-            await sleep(dur / steps);
-          }
-          await touch(action.x2, action.y2, "up");
+        case "xiangqiTap":
+          // The agent loop always resolves xiangqiTap to a plain tap before calling execute().
+          throw new Error("xiangqiTap 应已在 agent 循环中解析为 tap,不应到达执行层。");
+        case "xiangqiMove":
+          // The agent loop always resolves xiangqiMove to source/target taps before calling execute().
+          throw new Error("xiangqiMove 应已在 agent 循环中解析为 tap 序列,不应到达执行层。");
+        case "swipe":
+          await swipeGesture(action.x1, action.y1, action.x2, action.y2, action.durationMs ?? 300);
+          break;
+        case "scroll": {
+          // Semantic scroll: "down" reveals content below (finger swipes up).
+          // Mid-screen start/end with generous margins is safe on any layout.
+          const cx = Math.round(m.width / 2);
+          const cy = Math.round(m.height / 2);
+          const dx = Math.round(m.width * 0.3);
+          const dy = Math.round(m.height * 0.25);
+          const [x1, y1, x2, y2] =
+            action.direction === "down"
+              ? [cx, cy + dy, cx, cy - dy]
+              : action.direction === "up"
+                ? [cx, cy - dy, cx, cy + dy]
+                : action.direction === "left"
+                  ? [cx - dx, cy, cx + dx, cy]
+                  : [cx + dx, cy, cx - dx, cy];
+          await swipeGesture(x1!, y1!, x2!, y2!, 300);
           break;
         }
         case "key":
@@ -415,9 +628,16 @@ export function MirrorTab({ serial, enabled }: { serial: string; enabled: boolea
           await window.api.scrcpy.control(id, { kind: "key", action: "up", keycode: action.keycode });
           break;
         case "text": {
-          // scrcpy has no text-inject control; route through adb `input text`.
-          const escaped = action.text.replace(/'/g, `'\\''`);
-          await window.api.shell.exec(serial, `input text '${escaped}'`);
+          if (/^[\x20-\x7e]*$/.test(action.text)) {
+            // ASCII path: adb `input text` needs no clipboard round trip.
+            const escaped = action.text.replace(/'/g, `'\\''`);
+            await window.api.shell.exec(serial, `input text '${escaped}'`);
+          } else {
+            // CJK etc.: adb input silently drops non-ASCII — set the device
+            // clipboard over the scrcpy control socket and paste into the
+            // focused field instead.
+            await window.api.scrcpy.control(id, { kind: "setClipboard", text: action.text, paste: true });
+          }
           break;
         }
         case "wait":
@@ -430,22 +650,89 @@ export function MirrorTab({ serial, enabled }: { serial: string; enabled: boolea
     [serial],
   );
 
+  const appendAiLog = useCallback((entry: AiLogEntry) => {
+    setAiLog((l) => [...l, entry]);
+    const runId = aiRunIdRef.current;
+    if (runId === null) return;
+    setAiRuns((runs) =>
+      runs.map((run) => (run.id === runId ? { ...run, entries: [...run.entries, entry] } : run)),
+    );
+  }, []);
+
+  const resolveAiPendingConfirm = useCallback((result: AiBeforeExecuteResult) => {
+    const pending = aiPendingConfirmRef.current;
+    if (!pending) return;
+    aiPendingConfirmRef.current = null;
+    setAiPendingConfirm(null);
+    pending.resolve(result);
+  }, []);
+
+  const requestAiConfirmation = useCallback(
+    (step: number, action: AiAction, riskText: string | null): Promise<AiBeforeExecuteResult> =>
+      new Promise((resolve) => {
+        aiPendingConfirmRef.current?.resolve("stop");
+        const pending: AiPendingConfirm = {
+          step,
+          actionText: describeAction(action),
+          riskText,
+          resolve,
+        };
+        aiPendingConfirmRef.current = pending;
+        setAiPendingConfirm(pending);
+      }),
+    [],
+  );
+
   const stopAi = useCallback(() => {
     aiAbort.current = true;
+    resolveAiPendingConfirm("stop");
     setAiRunning(false);
-  }, []);
+  }, [resolveAiPendingConfirm]);
 
   const runAi = useCallback(async () => {
     const m = metaRef.current;
     if (!m || !aiGoal.trim()) return;
-    const cfg = await window.api.ai.getConfig();
-    if (!cfg.apiKey) {
-      setAiLog((l) => [...l, { kind: "error", text: "未配置 AI API Key,请到「设置」填写。" }]);
+    const cfg = await window.api.ai.getStatus();
+    setAiConfigStatus(cfg);
+    const twoStage = cfg.mode === "twoStage";
+    if (!cfg.hasApiKey || (twoStage && !cfg.decision.hasApiKey)) {
+      setAiLog((l) => [
+        ...l,
+        {
+          kind: "error",
+          text: twoStage
+            ? "双模型模式下,视觉描述模型和决策模型都需要配置 API Key,请到「设置」填写。"
+            : "未配置 AI API Key,请到「设置」填写。",
+        },
+      ]);
       return;
     }
     aiAbort.current = false;
     setAiRunning(true);
-    setAiLog([{ kind: "info", text: `开始执行目标:${aiGoal.trim()}` }]);
+    resolveAiPendingConfirm("stop");
+    const runId = Date.now();
+    aiRunIdRef.current = runId;
+    const provider = aiProviderLabel(cfg);
+    const modeText = twoStage
+      ? `双模型(视觉描述:${provider}/${cfg.model || "未填写"} → 决策:${aiProviderLabel(cfg.decision)}/${cfg.decision.model || "未填写"})`
+      : `${provider} / ${cfg.model || "未填写"} / ${cfg.visionCapable ? "视觉模式" : "文本模式"}`;
+    const initialLog: AiLogEntry[] = [
+      { kind: "info", text: `开始执行目标:${aiGoal.trim()}` },
+      { kind: "info", text: `模型:${modeText}` },
+    ];
+    setAiLog(initialLog);
+    setAiRuns((runs) =>
+      [
+        {
+          id: runId,
+          title: `${new Date(runId).toLocaleTimeString()} · ${aiGoal.trim()}`,
+          provider,
+          model: cfg.model || "未填写",
+          entries: initialLog,
+        },
+        ...runs,
+      ].slice(0, 8),
+    );
     try {
       await runAiAgent({
         goal: aiGoal.trim(),
@@ -454,39 +741,45 @@ export function MirrorTab({ serial, enabled }: { serial: string; enabled: boolea
         maxSteps: cfg.maxSteps,
         screenshot,
         execute: executeAiAction,
-        log: (entry) => setAiLog((l) => [...l, entry]),
-        isAborted: () => aiAbort.current,
-        uiTree: async () => {
-          try {
-            return await window.api.portal.getTree(serial);
-          } catch {
-            return { nodes: [], capturedAt: 0 }; // Portal not installed/enabled — loop falls back to vision-only.
-          }
+        beforeExecute: async ({ step, action, risk }) => {
+          const riskNeedsConfirm = risk && (risk.level !== "permission" || aiConfirmPermissionRisk);
+          if (!riskNeedsConfirm && !aiConfirmEachStep) return "execute";
+          const riskText = riskNeedsConfirm ? `高风险提示:${risk.reason}` : null;
+          return requestAiConfirmation(step, action, riskText);
         },
-        visionCapable: cfg.visionCapable,
+        log: appendAiLog,
+        isAborted: () => aiAbort.current,
+        uiTree: readPortalTree,
+        captureScreenshot: twoStage || cfg.visionCapable,
       });
     } finally {
+      aiRunIdRef.current = null;
+      resolveAiPendingConfirm("stop");
       setAiRunning(false);
     }
-  }, [aiGoal, screenshot, executeAiAction, serial]);
+  }, [
+    aiGoal,
+    screenshot,
+    executeAiAction,
+    aiConfirmEachStep,
+    aiConfirmPermissionRisk,
+    requestAiConfirmation,
+    appendAiLog,
+    readPortalTree,
+    resolveAiPendingConfirm,
+  ]);
 
   const stopExport = useCallback(() => {
     exportAbort.current = true;
     setExportRunning(false);
   }, []);
 
-  const EXPORT_STOP_REASON_LABEL: Record<ScreenExportStopReason, string> = {
-    maxScrolls: "已达到最大滚动次数",
-    noNewContent: "连续多屏没有新内容,判断已经到底",
-    aborted: "已手动停止",
-    treeUnavailable: "读取不到无障碍树(Portal 未安装/未开无障碍权限,或这页没有可读的控件),无法导出",
-  };
-
   const runExport = useCallback(async () => {
     const m = metaRef.current;
     if (!m) return;
     exportAbort.current = false;
     setExportRunning(true);
+    setExportPreviewText("");
     setExportLog([`开始读屏导出${exportKeyword.trim() ? `(关键词:${exportKeyword.trim()})` : ""}…`]);
     try {
       const result = await runScreenExport({
@@ -523,13 +816,14 @@ export function MirrorTab({ serial, enabled }: { serial: string; enabled: boolea
       ]);
 
       if (result.items.length > 0) {
+        const content = `${result.items.map((t) => `- ${t}`).join("\n")}\n`;
+        setExportPreviewText(content);
         const path = await window.api.dialog.saveFile({ title: "导出为", defaultName: "读屏导出.md" });
         if (path) {
-          const content = `${result.items.map((t) => `- ${t}`).join("\n")}\n`;
           await window.api.export.saveText(path, content);
           setExportLog((l) => [...l, `已保存到:${path}`]);
         } else {
-          setExportLog((l) => [...l, "已取消保存(上面的内容还在,可以手动复制)。"]);
+          setExportLog((l) => [...l, "已取消保存。采集内容已显示在下方,可以复制。"]);
         }
       }
     } catch (e) {
@@ -538,6 +832,16 @@ export function MirrorTab({ serial, enabled }: { serial: string; enabled: boolea
       setExportRunning(false);
     }
   }, [exportKeyword, exportMaxScrolls, exportStopAfter, executeAiAction, serial]);
+
+  const copyExportPreview = useCallback(async () => {
+    if (!exportPreviewText) return;
+    try {
+      await navigator.clipboard.writeText(exportPreviewText);
+      setExportLog((l) => [...l, "已复制采集内容到剪贴板。"]);
+    } catch (e) {
+      setExportLog((l) => [...l, `复制失败:${e instanceof Error ? e.message : String(e)}`]);
+    }
+  }, [exportPreviewText]);
 
   if (!enabled) {
     return <div className="notice warn">设备不可用,无法镜像。</div>;
@@ -585,73 +889,23 @@ export function MirrorTab({ serial, enabled }: { serial: string; enabled: boolea
       </div>
 
       {showSettings && (
-        <div className="mirror-settings">
-          <SliderRow
-            label="分辨率"
-            min={0}
-            max={2560}
-            step={80}
-            value={maxSize}
-            onChange={setMaxSize}
-            fmt={(v) => (v === 0 ? "原始" : `${v}px`)}
-            hint="0 为原始分辨率,降低可减少延迟"
-          />
-          <SliderRow
-            label="帧率"
-            min={0}
-            max={120}
-            step={5}
-            value={maxFps}
-            onChange={setMaxFps}
-            fmt={(v) => (v === 0 ? "不限" : `${v} fps`)}
-            hint="0 为不限制,降低可减少 CPU 占用"
-          />
-          <SliderRow
-            label="视频码率"
-            min={1}
-            max={20}
-            step={1}
-            value={bitrateM}
-            onChange={setBitrateM}
-            fmt={(v) => `${v} Mbps`}
-            hint="越高画面越清晰,但延迟越大"
-          />
-          <div className="settings-row">
-            <span className="settings-label">初始旋转</span>
-            <select
-              className="macro-select"
-              value={lockOrientation}
-              onChange={(e) => setLockOrientation(Number(e.target.value))}
-            >
-              {ORIENTATION_OPTIONS.map((o) => (
-                <option key={o.value} value={o.value}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
-            <label className="settings-check">
-              <input
-                type="checkbox"
-                checked={stayAwake}
-                onChange={(e) => setStayAwake(e.target.checked)}
-              />
-              保持唤醒
-            </label>
-            <div className="spacer" />
-            <span className="muted small">改动在下次「开始镜像」生效</span>
-            {live && (
-              <button
-                className="btn primary"
-                onClick={() => {
-                  stop();
-                  setTimeout(() => void start(), 300);
-                }}
-              >
-                应用并重启
-              </button>
-            )}
-          </div>
-        </div>
+        <MirrorSettingsPanel
+          maxSize={maxSize}
+          maxFps={maxFps}
+          bitrateM={bitrateM}
+          lockOrientation={lockOrientation}
+          stayAwake={stayAwake}
+          live={live}
+          onMaxSizeChange={setMaxSize}
+          onMaxFpsChange={setMaxFps}
+          onBitrateChange={setBitrateM}
+          onLockOrientationChange={setLockOrientation}
+          onStayAwakeChange={setStayAwake}
+          onApplyRestart={() => {
+            stop();
+            setTimeout(() => void start(), 300);
+          }}
+        />
       )}
 
       {live && (
@@ -683,6 +937,22 @@ export function MirrorTab({ serial, enabled }: { serial: string; enabled: boolea
           <button className="btn" onClick={() => setOrientation("auto")}>
             自动旋转
           </button>
+          <div className="ctrl-sep" />
+          <button
+            className="btn"
+            onClick={() => void sendMacClipboard(false)}
+            title="将 Mac 剪贴板文本同步到手机剪贴板"
+          >
+            📋 同步剪贴板
+          </button>
+          <button
+            className="btn"
+            onClick={() => void sendMacClipboard(true)}
+            title="将 Mac 剪贴板文本直接粘贴到手机当前输入框(镜像画面内按 ⌘V)"
+          >
+            📋 粘贴到手机
+          </button>
+          {clipTip && <span className="mirror-meta">{clipTip}</span>}
         </div>
       )}
 
@@ -730,6 +1000,7 @@ export function MirrorTab({ serial, enabled }: { serial: string; enabled: boolea
           className={`btn ${showAi ? "primary" : ""}`}
           onClick={() => {
             setShowExport(false);
+            setShowLogs(false);
             setShowAi((v) => !v);
           }}
           disabled={!live}
@@ -740,12 +1011,24 @@ export function MirrorTab({ serial, enabled }: { serial: string; enabled: boolea
           className={`btn ${showExport ? "primary" : ""}`}
           onClick={() => {
             setShowAi(false);
+            setShowLogs(false);
             setShowExport((v) => !v);
           }}
           disabled={!live}
           title="滚动读屏,收集文字后导出为文件(不经过大模型)"
         >
           📄 读屏导出
+        </button>
+        <button
+          className={`btn ${showLogs ? "primary" : ""}`}
+          onClick={() => {
+            setShowAi(false);
+            setShowExport(false);
+            setShowLogs((v) => !v);
+          }}
+          title="实时查看当前应用进程的请求、响应与异常日志"
+        >
+          🧾 应用日志
         </button>
       </div>
 
@@ -788,8 +1071,17 @@ export function MirrorTab({ serial, enabled }: { serial: string; enabled: boolea
           <canvas
             ref={canvasRef}
             className="mirror-canvas"
-            style={{ display: live ? "block" : "none" }}
+            style={{ display: live ? "block" : "none", outline: "none" }}
+            tabIndex={0}
+            onKeyDown={(e) => {
+              // ⌘V / Ctrl+V pastes the Mac clipboard into the phone's focused input.
+              if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "v") {
+                e.preventDefault();
+                void sendMacClipboard(true);
+              }
+            }}
             onPointerDown={(e) => {
+              e.currentTarget.focus();
               e.currentTarget.setPointerCapture(e.pointerId);
               pointerDown.current = true;
               sendTouch(e, "down");
@@ -809,142 +1101,71 @@ export function MirrorTab({ serial, enabled }: { serial: string; enabled: boolea
         </div>
 
         {showAi && (
-          <div className="mirror-side">
-            <div className="ai-input-row">
-              <input
-                className="ai-goal"
-                placeholder="描述目标,如:打开设置并关闭蓝牙"
-                value={aiGoal}
-                spellCheck={false}
-                onChange={(e) => setAiGoal(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !aiRunning && live && aiGoal.trim()) void runAi();
-                }}
-                disabled={aiRunning}
-              />
-              {aiRunning ? (
-                <button className="btn rec on" onClick={stopAi}>
-                  ■ 停止
-                </button>
-              ) : (
-                <button className="btn primary" onClick={() => void runAi()} disabled={!live || !aiGoal.trim()}>
-                  ▶ 执行
-                </button>
-              )}
-            </div>
-            <div className="ai-log">
-              {aiLog.length === 0 ? (
-                <div className="muted small">还没有执行记录。填写目标后点「▶ 执行」。</div>
-              ) : (
-                aiLog.map((entry, i) => (
-                  <div key={i} className={`ai-log-line ${entry.kind}`}>
-                    {aiLogText(entry)}
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
+          <AiPanel
+            live={live}
+            aiGoal={aiGoal}
+            aiRunning={aiRunning}
+            aiLog={aiLog}
+            aiRuns={aiRuns}
+            activeRunId={aiRunIdRef.current}
+            aiConfigStatus={aiConfigStatus}
+            aiPortalStatus={aiPortalStatus}
+            aiConfirmEachStep={aiConfirmEachStep}
+            aiConfirmPermissionRisk={aiConfirmPermissionRisk}
+            aiPendingConfirm={aiPendingConfirm}
+            onGoalChange={setAiGoal}
+            onRun={runAi}
+            onStop={stopAi}
+            onSelectRun={(id) => {
+              const run = aiRuns.find((r) => r.id === id);
+              if (!run) return;
+              aiRunIdRef.current = id;
+              setAiLog(run.entries);
+            }}
+            onConfirmEachStepChange={setAiConfirmEachStep}
+            onConfirmPermissionRiskChange={setAiConfirmPermissionRisk}
+            onResolveConfirm={resolveAiPendingConfirm}
+            providerLabel={aiProviderLabel}
+            formatLogEntry={aiLogText}
+          />
         )}
 
         {showExport && (
-          <div className="mirror-side">
-            <div className="export-input-row">
-              <input
-                className="ai-goal"
-                placeholder="关键词过滤(可选,留空收集全部文字)"
-                value={exportKeyword}
-                spellCheck={false}
-                onChange={(e) => setExportKeyword(e.target.value)}
-                disabled={exportRunning}
-              />
-              <label className="termux-wait">
-                最多滚动
-                <input
-                  type="number"
-                  min={1}
-                  max={200}
-                  value={exportMaxScrolls}
-                  onChange={(e) => setExportMaxScrolls(Number(e.target.value) || 1)}
-                  disabled={exportRunning}
-                />
-                屏
-              </label>
-              <label className="termux-wait">
-                连续
-                <input
-                  type="number"
-                  min={1}
-                  max={20}
-                  value={exportStopAfter}
-                  onChange={(e) => setExportStopAfter(Number(e.target.value) || 1)}
-                  disabled={exportRunning}
-                />
-                屏无新内容则停
-              </label>
-              {exportRunning ? (
-                <button className="btn rec on" onClick={stopExport}>
-                  ■ 停止
-                </button>
-              ) : (
-                <button className="btn primary" onClick={() => void runExport()} disabled={!live}>
-                  ▶ 开始
-                </button>
-              )}
-            </div>
-            <div className="ai-log">
-              {exportLog.length === 0 ? (
-                <div className="muted small">
-                  还没有开始。会持续向下滚动、收集屏幕上的文字(不经过大模型),完成后弹出保存对话框导出为文件。
-                </div>
-              ) : (
-                exportLog.map((line, i) => (
-                  <div key={i} className="ai-log-line info">
-                    {line}
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
+          <ExportPanel
+            live={live}
+            exportKeyword={exportKeyword}
+            exportMaxScrolls={exportMaxScrolls}
+            exportStopAfter={exportStopAfter}
+            exportRunning={exportRunning}
+            exportLog={exportLog}
+            exportPreviewText={exportPreviewText}
+            onKeywordChange={setExportKeyword}
+            onMaxScrollsChange={setExportMaxScrolls}
+            onStopAfterChange={setExportStopAfter}
+            onRun={runExport}
+            onStop={stopExport}
+            onCopyPreview={copyExportPreview}
+          />
+        )}
+
+        {showLogs && (
+          <DeviceLogPanel
+            running={logRunning}
+            pid={logPid}
+            packageName={logPackage}
+            filter={logFilter}
+            onlyHttp={logOnlyHttp}
+            lines={logLines}
+            error={logError}
+            onPackageNameChange={setLogPackage}
+            onFilterChange={setLogFilter}
+            onOnlyHttpChange={setLogOnlyHttp}
+            onStart={startLogs}
+            onStop={stopLogs}
+            onClear={() => setLogLines([])}
+          />
         )}
       </div>
-    </div>
-  );
-}
-
-/** A labelled range slider with a formatted current-value readout. */
-function SliderRow({
-  label,
-  min,
-  max,
-  step,
-  value,
-  onChange,
-  fmt,
-  hint,
-}: {
-  label: string;
-  min: number;
-  max: number;
-  step: number;
-  value: number;
-  onChange: (v: number) => void;
-  fmt: (v: number) => string;
-  hint?: string;
-}) {
-  return (
-    <div className="settings-row">
-      <span className="settings-label">{label}</span>
-      <input
-        className="settings-slider"
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        onChange={(e) => onChange(Number(e.target.value))}
-      />
-      <span className="settings-value">{fmt(value)}</span>
-      {hint && <span className="muted small settings-hint">{hint}</span>}
     </div>
   );
 }

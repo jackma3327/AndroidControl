@@ -1,7 +1,23 @@
 import { useCallback, useEffect, useState } from "react";
 
-import type { TermuxScriptSummary, TermuxStep } from "../../shared/types.js";
-import { buildHermesDeepSeekConfigScript, buildHermesInstallScript } from "../termuxInstallers.js";
+import type { TermuxArtifactSpec, TermuxScriptSummary, TermuxStep } from "../../shared/types.js";
+import type { TermuxBubbleCompanionStatus } from "../termuxBubbleStatus.js";
+import { TERMUX_BUBBLE_COMPANIONS, getTermuxBubbleCompanionStatus } from "../termuxBubbleStatus.js";
+import {
+  HERMES_AGENT_TARBALL_URL,
+  HERMES_REMOTE_TARBALL,
+  TERMUX_BUBBLE_REMOTE_STAGED,
+  TERMUX_BUBBLE_SCRIPT_URL,
+  TERMUX_GUI_PACKAGE,
+  buildHermesDeepSeekConfigScript,
+  buildHermesBubbleInstallScript,
+  buildHermesBubbleLaunchScript,
+  buildHermesBubbleStopScript,
+  buildHermesInstallScript,
+  buildTermuxBubbleInstallScript,
+  buildTermuxBubbleLaunchScript,
+  buildTermuxBubbleStopScript,
+} from "../termuxInstallers.js";
 import { useStickyState } from "../useStickyState.js";
 
 const DEFAULT_SCRIPT = [
@@ -37,9 +53,16 @@ export function TermuxTab({ serial, enabled }: { serial: string; enabled: boolea
     "termuxTab.deepSeekBaseUrl",
     "https://api.deepseek.com/v1",
   );
+  const [hermesBubbleModel, setHermesBubbleModel] = useStickyState("termuxTab.hermesBubbleModel", "");
+  const [bubbleApiKey, setBubbleApiKey] = useStickyState("termuxTab.bubbleApiKey", "");
+  const [bubbleModel, setBubbleModel] = useStickyState("termuxTab.bubbleModel", "deepseek-chat");
   const [saved, setSaved] = useState<TermuxScriptSummary[]>([]);
   const [steps, setSteps] = useState<TermuxStep[]>([]);
+  const [bubbleCompanions, setBubbleCompanions] = useState<TermuxBubbleCompanionStatus[] | null>(null);
+  const [bubbleCheckBusy, setBubbleCheckBusy] = useState(false);
+  const [bubbleCheckError, setBubbleCheckError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [permBusy, setPermBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
 
@@ -57,15 +80,42 @@ export function TermuxTab({ serial, enabled }: { serial: string; enabled: boolea
     refreshSaved();
   }, [refreshSaved]);
 
+  const refreshBubbleCompanions = useCallback(async () => {
+    if (!enabled) return;
+    setBubbleCheckBusy(true);
+    setBubbleCheckError(null);
+    try {
+      const apps = await window.api.apps.list(serial, false);
+      setBubbleCompanions(getTermuxBubbleCompanionStatus(apps));
+    } catch (e: unknown) {
+      setBubbleCheckError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBubbleCheckBusy(false);
+    }
+  }, [enabled, serial]);
+
+  useEffect(() => {
+    void refreshBubbleCompanions();
+  }, [refreshBubbleCompanions]);
+
   if (!enabled) return <div className="muted">设备不可用,无法控制 Termux。</div>;
 
-  const runScript = async (body: string, done?: string) => {
+  const runScript = async (
+    body: string,
+    done?: string,
+    artifacts?: TermuxArtifactSpec[],
+  ) => {
     setBusy(true);
     setError(null);
     setStatus(null);
     setSteps([]);
     try {
-      const final = await window.api.termux.run({ serial, script: body, launchWaitSec: waitSec });
+      const final = await window.api.termux.run({
+        serial,
+        script: body,
+        launchWaitSec: waitSec,
+        artifacts,
+      });
       setSteps(final);
       if (done) setStatus(done);
     } catch (e: unknown) {
@@ -89,7 +139,12 @@ export function TermuxTab({ serial, enabled }: { serial: string; enabled: boolea
     const installer = buildHermesInstallScript();
     setScript(installer);
     setName("hermes-agent-install");
-    await runScript(installer, "Hermes Agent 安装脚本已启动。请查看 Termux 输出确认 doctor 结果。");
+    await runScript(installer, "Hermes Agent 安装脚本已启动。请查看 Termux 输出确认 doctor 结果。", [
+      {
+        url: HERMES_AGENT_TARBALL_URL,
+        remotePath: HERMES_REMOTE_TARBALL,
+      },
+    ]);
   };
 
   const configureDeepSeek = async () => {
@@ -104,6 +159,74 @@ export function TermuxTab({ serial, enabled }: { serial: string; enabled: boolea
       baseUrl: deepSeekBaseUrl,
     });
     await runScript(body, "DeepSeek 配置脚本已启动。请查看 Termux 输出确认 doctor 结果。");
+  };
+
+  const loadHermesBubbleInstaller = () => {
+    setScript(buildHermesBubbleInstallScript());
+    setName("hermes-bubble-install");
+    setStatus("已填入 Hermes Agent 浮窗安装脚本。");
+  };
+
+  const installHermesBubble = async () => {
+    const installer = buildHermesBubbleInstallScript();
+    setScript(installer);
+    setName("hermes-bubble-install");
+    await runScript(installer, "Hermes Agent 浮窗安装脚本已启动。完成后可直接启动 Hermes 浮窗。");
+  };
+
+  const launchHermesBubble = async () => {
+    const body = buildHermesBubbleLaunchScript({ model: hermesBubbleModel });
+    await runScript(body, "已请求在后台启动 Hermes Agent 浮窗。");
+  };
+
+  const stopHermesBubble = async () => {
+    await runScript(buildHermesBubbleStopScript(), "已发送停止 Hermes Agent 浮窗的请求。");
+  };
+
+  const loadBubbleInstaller = () => {
+    setScript(buildTermuxBubbleInstallScript());
+    setName("termux-bubble-install");
+    setStatus("已填入 Termux Bubble 安装脚本。");
+  };
+
+  const installBubble = async () => {
+    const installer = buildTermuxBubbleInstallScript();
+    setScript(installer);
+    setName("termux-bubble-install");
+    await runScript(
+      installer,
+      "Termux Bubble 安装脚本已启动。完成后记得安装 Termux:GUI / Termux:API 并授予悬浮窗权限。",
+      [{ url: TERMUX_BUBBLE_SCRIPT_URL, remotePath: TERMUX_BUBBLE_REMOTE_STAGED }],
+    );
+  };
+
+  const grantBubbleOverlayPermission = async () => {
+    setPermBusy(true);
+    setError(null);
+    setStatus(null);
+    try {
+      const r = await window.api.shell.exec(serial, `appops set ${TERMUX_GUI_PACKAGE} SYSTEM_ALERT_WINDOW allow`);
+      if (r.code !== 0) throw new Error(r.stderr.trim() || `appops exit ${r.code}`);
+      setStatus("已通过 adb 授予 Termux:GUI 悬浮窗权限(若 Termux:GUI 还没装,先完成安装再试一次)。");
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPermBusy(false);
+    }
+  };
+
+  const launchBubble = async () => {
+    const apiKey = bubbleApiKey.trim();
+    if (!apiKey) {
+      setError("请先填写 DeepSeek API key。");
+      return;
+    }
+    const body = buildTermuxBubbleLaunchScript({ apiKey, model: bubbleModel });
+    await runScript(body, "已写入配置并请求在后台启动 Termux Bubble。查看手机上是否出现悬浮球 ⚡。");
+  };
+
+  const stopBubble = async () => {
+    await runScript(buildTermuxBubbleStopScript(), "已发送停止 Termux Bubble 的请求。");
   };
 
   const save = async () => {
@@ -190,6 +313,101 @@ export function TermuxTab({ serial, enabled }: { serial: string; enabled: boolea
           />
           <button onClick={configureDeepSeek} disabled={busy || !deepSeekKey.trim()}>
             {busy ? "执行中…" : "配置 DeepSeek"}
+          </button>
+        </div>
+      </section>
+
+      <section className="panel">
+        <h3>Hermes Agent 浮窗</h3>
+        <p className="muted small">
+          使用同一套 Termux:GUI 悬浮窗,但输入会交给 <code>hermes --oneshot</code>;留空模型时使用 Hermes
+          当前默认模型。
+        </p>
+        <div className="toolbar">
+          <button onClick={loadHermesBubbleInstaller} disabled={busy}>
+            填入安装脚本
+          </button>
+          <button onClick={installHermesBubble} disabled={busy}>
+            {busy ? "执行中…" : "安装 Hermes 浮窗"}
+          </button>
+          <button onClick={grantBubbleOverlayPermission} disabled={permBusy}>
+            {permBusy ? "授权中…" : "自动授予悬浮窗权限(ADB)"}
+          </button>
+        </div>
+        <div className="toolbar">
+          <input
+            className="path-input"
+            placeholder="模型(可选,留空使用 Hermes 默认)"
+            value={hermesBubbleModel}
+            onChange={(e) => setHermesBubbleModel(e.target.value)}
+          />
+          <button onClick={launchHermesBubble} disabled={busy}>
+            {busy ? "执行中…" : "启动 Hermes 浮窗"}
+          </button>
+          <button onClick={stopHermesBubble} disabled={busy}>
+            停止 Hermes 浮窗
+          </button>
+        </div>
+      </section>
+
+      <section className="panel">
+        <h3>Termux Bubble 悬浮 AI 助手</h3>
+        <p className="muted small">
+          仿照{" "}
+          <a href="https://github.com/ExTV/termux-bubble" target="_blank" rel="noreferrer">
+            ExTV/termux-bubble
+          </a>{" "}
+          :在手机每个 App 上方悬浮一个可拖动的小球,点开后有剪贴板快捷动作(翻译/摘要/解释/纠错/回复)和一个
+          <strong>可执行 shell 命令的 agentic 对话</strong>。纯 Termux + Termux:GUI 实现,不需要 root。
+        </p>
+        <p className="muted small">
+          还需要手动安装 <strong>Termux:GUI</strong> 和 <strong>Termux:API</strong> 两个配套 App(GitHub release
+          版,非 Play 商店版),并给 Termux:GUI 授予「显示在其他应用上层」权限——下面的按钮可以尝试通过 adb
+          自动授权。
+        </p>
+        <div className="bubble-companion-row">
+          <span className="muted small">配套 App</span>
+          {(bubbleCompanions ??
+            TERMUX_BUBBLE_COMPANIONS.map((app) => ({ ...app, installed: false }))).map((app) => (
+            <span key={app.packageName} className={`badge ${app.installed ? "ok" : "bad"}`}>
+              {app.installed ? "已安装" : "未安装"} {app.label}
+            </span>
+          ))}
+          <button className="link" onClick={refreshBubbleCompanions} disabled={bubbleCheckBusy}>
+            {bubbleCheckBusy ? "检测中…" : "重新检测"}
+          </button>
+        </div>
+        {bubbleCheckError && <div className="notice warn">配套 App 检测失败:{bubbleCheckError}</div>}
+        <div className="toolbar">
+          <button onClick={loadBubbleInstaller} disabled={busy}>
+            填入安装脚本
+          </button>
+          <button onClick={installBubble} disabled={busy}>
+            {busy ? "执行中…" : "安装 Termux Bubble"}
+          </button>
+          <button onClick={grantBubbleOverlayPermission} disabled={permBusy}>
+            {permBusy ? "授权中…" : "自动授予悬浮窗权限(ADB)"}
+          </button>
+        </div>
+        <div className="toolbar">
+          <input
+            className="path-input"
+            type="password"
+            placeholder="DeepSeek API key"
+            value={bubbleApiKey}
+            onChange={(e) => setBubbleApiKey(e.target.value)}
+          />
+          <input
+            className="path-input"
+            placeholder="模型"
+            value={bubbleModel}
+            onChange={(e) => setBubbleModel(e.target.value)}
+          />
+          <button onClick={launchBubble} disabled={busy || !bubbleApiKey.trim()}>
+            {busy ? "执行中…" : "配置并启动 Bubble"}
+          </button>
+          <button onClick={stopBubble} disabled={busy}>
+            停止 Bubble
           </button>
         </div>
       </section>

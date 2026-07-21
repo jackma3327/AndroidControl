@@ -154,11 +154,31 @@ install → push → chmod → launch → wait → inject
 
 ### 3.5 Hermes Agent 自动安装
 
-「Termux」页内置了 Hermes Agent 自动安装入口:自动选择 Termux 源、下载 Hermes 源码包、处理 Android `psutil` 补丁、安装 `.[termux]` bundle,并在最后运行 `hermes version` / `hermes doctor`。
+「Termux」页内置了 Hermes Agent 自动安装入口:自动选择 Termux 源、预置或下载 Hermes 源码包、处理 Android `psutil` 补丁、复用 Termux 预编译 `python-cryptography` / `python-pillow`,并在最后用干净 PATH 运行 `hermes version` / `hermes doctor`。
+
+点击「安装 Hermes Agent」时,AndroidControl 会先在电脑端下载 Hermes `main.tar.gz` 并推送到手机 `/data/local/tmp/hermes-agent-main.tar.gz`。脚本会优先使用这个文件;如果不存在或损坏,才回退到手机端 `curl`。这能避开部分小米/MIUI 设备上手机直连 GitHub 容易断流的问题。
 
 同页还提供「Hermes DeepSeek 配置」:填写 DeepSeek API key 后,会写入 `DEEPSEEK_API_KEY`,设置 `model.provider=deepseek`、`model.default=deepseek-chat`,并运行 `hermes doctor` 验证 DeepSeek 连通性。
 
 实际真机流程、失败恢复与后续配置见 [HERMES_TERMUX_INSTALL.md](HERMES_TERMUX_INSTALL.md)。
+
+### 3.5b Termux Bubble 悬浮 AI 助手
+
+「Termux」页同一套注入流水线还带了一个「Termux Bubble」安装入口:仿照
+[ExTV/termux-bubble](https://github.com/ExTV/termux-bubble)(GPL-3.0),在手机
+每个 App 上方悬浮一个可拖动小球,点开后是剪贴板快捷动作(翻译/摘要/解释/纠错/
+回复)+ 一个能执行 shell 命令的 agentic 对话,纯 Termux + Termux:GUI 实现、不
+需要 root。
+
+点击「安装 Termux Bubble」时,AndroidControl 会先在电脑端下载上游的
+`deepseek-bubble.sh` 并推送到 `/data/local/tmp/deepseek-bubble.sh`(同 Hermes
+tarball 的预置手法),再安装 `termux-gui-bash` / `jq` / `termux-api` 等依赖。
+面板里还提供「自动授予悬浮窗权限(ADB)」(执行 `adb shell appops set
+com.termux.gui SYSTEM_ALERT_WINDOW allow`,不经过 Termux 注入)和「配置并启动
+Bubble」(写入 DeepSeek key 并在后台拉起悬浮球)。
+
+还需要手动安装 Termux:GUI、Termux:API 两个配套 App(GitHub release 版)。详细
+步骤、权限排错见 [TERMUX_BUBBLE_INSTALL.md](TERMUX_BUBBLE_INSTALL.md)。
 
 ### 3.6 排错
 
@@ -166,6 +186,9 @@ install → push → chmod → launch → wait → inject
 |---|---|
 | 命令没执行/只跑了一半 | **首启就绪时序**:adb 无法精确探测终端就绪,`wait` 是估计值。**加大"首启等待"秒数后重试**。 |
 | install 失败 | APK 路径错;或非 F-Droid/GitHub 版与已装版本签名冲突(先卸载旧 Termux)。 |
+| Hermes 安装时报 `ffmpeg` / `libplacebo` / `libc++` 链接错误 | Termux bootstrap 包与当前源里的新包版本不一致。更新后的 Hermes 安装脚本会先 `pkg upgrade` 且不再安装无关的系统 `ffmpeg`;旧脚本失败后可先在 Termux 里运行 `pkg upgrade -y && dpkg --configure -a`,再重试。 |
+| Hermes 安装卡在 `cryptography` / `maturin` | 旧的 `pip install -e '.[termux]'` 会触发 Android 源码构建。更新后的脚本改用 Termux `python-cryptography` 并跳过该源码构建;结束残留编译进程后重试。 |
+| Hermes 源码包下载失败 | 新流程会先由电脑端下载并推送 tarball。如果 artifact 步骤失败,检查电脑网络或 GitHub 访问;脚本仍会尝试手机端 `curl` 兜底。 |
 | 键入乱码/缺字符 | 尽量把内容都放进脚本文件,不要依赖在终端里键入复杂字符(注入行刻意保持简单)。 |
 | chmod/launch 失败 | 看步骤详情里的 stderr;确认包名(默认 `com.termux`)与实际一致。 |
 
@@ -185,5 +208,6 @@ install → push → chmod → launch → wait → inject
 | 群体回放 | 群控网格 · 工具条 | 是(多路) | 复用宏库 |
 | 声明式脚本 | 镜像页 · 「脚本」 | 是 | 可编译保存为宏 |
 | Termux 一键部署 | 高级 / Root 页 | 否 | 设备上 `/data/local/tmp/androidcontrol-termux.sh` |
+| Termux Bubble 悬浮助手 | Termux 页 | 否 | 设备上 `$HOME/deepseek-bubble.sh` + `~/.config/deepseek-bubble/config` |
 
 **常用 keycode**:`3`=HOME、`187`=多任务、`26`=电源、`66`=回车、`4`=返回(本应用返回走 `backOrScreenOn`)。

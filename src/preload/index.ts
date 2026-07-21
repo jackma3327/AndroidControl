@@ -12,6 +12,8 @@ import type {
   DownloadDone,
   DownloadProgress,
   FarmRun,
+  LogcatClosed,
+  LogcatLine,
   RootConfirmRequest,
   RootPhaseState,
   ScrcpyVideoPacket,
@@ -96,6 +98,20 @@ const api: ControlApi = {
       return () => ipcRenderer.removeListener(IpcChannel.EvtScrcpyClosed, listener);
     },
   },
+  logcat: {
+    start: (serial, packageName) => ipcRenderer.invoke(IpcChannel.LogcatStart, serial, packageName),
+    stop: (sessionId) => ipcRenderer.invoke(IpcChannel.LogcatStop, sessionId),
+    onLine: (cb) => {
+      const listener = (_e: unknown, line: LogcatLine) => cb(line);
+      ipcRenderer.on(IpcChannel.EvtLogcatLine, listener);
+      return () => ipcRenderer.removeListener(IpcChannel.EvtLogcatLine, listener);
+    },
+    onClosed: (cb) => {
+      const listener = (_e: unknown, info: LogcatClosed) => cb(info);
+      ipcRenderer.on(IpcChannel.EvtLogcatClosed, listener);
+      return () => ipcRenderer.removeListener(IpcChannel.EvtLogcatClosed, listener);
+    },
+  },
   tasks: {
     enqueue: (spec) => ipcRenderer.invoke(IpcChannel.TasksEnqueue, spec),
     list: () => ipcRenderer.invoke(IpcChannel.TasksList),
@@ -178,6 +194,7 @@ const api: ControlApi = {
   },
   ai: {
     getConfig: () => ipcRenderer.invoke(IpcChannel.AiConfigGet),
+    getStatus: () => ipcRenderer.invoke(IpcChannel.AiConfigStatus),
     setConfig: (config) => ipcRenderer.invoke(IpcChannel.AiConfigSet, config),
     step: (req) => ipcRenderer.invoke(IpcChannel.AiStep, req),
     testConnection: (config) => ipcRenderer.invoke(IpcChannel.AiTestConnection, config),

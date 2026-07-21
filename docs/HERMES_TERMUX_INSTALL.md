@@ -1,6 +1,6 @@
 # Hermes Agent on Termux 安装记录与自动化流程
 
-本文整理 2026-06-30 至 2026-07-01 在一台已连接 Android 设备上安装 Hermes Agent 的实际过程,并说明 AndroidControl 里「Termux」页的自动化安装脚本如何复用这些经验。
+本文整理 2026-06-30 至 2026-07-01 在已连接 Android 设备上安装 Hermes Agent 的实际过程,并说明 AndroidControl 里「Termux」页的自动化安装脚本如何复用这些经验。后续又在小米 `M2011K2C` / MIUI 13 / Android 12 上补充验证了 `libc++`、GitHub 断流、`cryptography` 构建卡住等恢复路径。
 
 目标设备环境:
 
@@ -25,19 +25,26 @@
 
 ## 2. AndroidControl 注入机制
 
-「Termux」页不直接读取 Termux 内部输出,也不会等待长安装结束。它执行的是免 root 注入流水线:
+「Termux」页不直接读取 Termux 内部输出,也不会等待长安装结束。普通脚本执行的是免 root 注入流水线:
 
 ```text
 push -> chmod -> launch -> wait -> inject
+```
+
+Hermes 安装按钮会额外在 `launch` 前预置源码包:
+
+```text
+push -> chmod -> artifacts -> launch -> wait -> inject
 ```
 
 具体行为:
 
 1. 把脚本写到 `/data/local/tmp/androidcontrol-termux.sh`。
 2. `chmod 644`,让 Termux uid 可读。
-3. `monkey -p com.termux -c android.intent.category.LAUNCHER 1` 拉起 Termux。
-4. 等待 UI 就绪。
-5. 通过 `input text bash%s/data/local/tmp/androidcontrol-termux.sh` 和回车启动脚本。
+3. 如调用方带有 `artifacts`,先由电脑下载文件并 `adb push` 到指定设备路径。
+4. `monkey -p com.termux -c android.intent.category.LAUNCHER 1` 拉起 Termux。
+5. 等待 UI 就绪。
+6. 通过 `input text bash%s/data/local/tmp/androidcontrol-termux.sh` 和回车启动脚本。
 
 因此 UI 的“执行完成”只表示脚本已注入,真正安装进度要看手机 Termux 输出。
 
@@ -78,16 +85,33 @@ https://packages-cf.termux.dev/apt/termux-main
 处理方式:
 
 ```bash
-curl -L --retry 3 --connect-timeout 20 \
+curl -L --fail --retry 5 --retry-all-errors --retry-delay 2 \
+  --connect-timeout 20 --speed-time 30 --speed-limit 1024 \
   -o hermes-agent-main.tar.gz \
   https://github.com/NousResearch/hermes-agent/archive/refs/heads/main.tar.gz
 tar -xzf hermes-agent-main.tar.gz
 mv hermes-agent-main hermes-agent
 ```
 
-源码包约 60 MB,比完整 git clone 更稳定。若手机 GitHub 链路仍慢,开启 VPN 后本次实测 PyPI 下载可到约 1.4 MB/s。
+源码包约 60 MB,比完整 git clone 更稳定。若手机 GitHub 链路仍慢,AndroidControl 的 Hermes 安装按钮会由电脑端先下载该 tarball,再推送到 `/data/local/tmp/hermes-agent-main.tar.gz`;脚本检测到这个文件后会优先复制使用,只有不存在或校验失败时才回退到手机端 `curl`。
 
-### 3.3 `psutil==7.2.2` 不支持 Android 默认构建
+### 3.3 Termux bootstrap 运行库过旧
+
+在小米 `M2011K2C` / MIUI 13 / Android 12 上,Termux 刚安装后的 `libc++` 仍是 `27c`,而镜像源里的 `ffmpeg`/`libplacebo` 已经依赖更新的 C++ 运行库。旧脚本直接安装 `ffmpeg`,会在 post-install 阶段报:
+
+```text
+CANNOT LINK EXECUTABLE "ffmpeg": cannot locate symbol ... referenced by "libplacebo.so"
+dpkg: error processing package ffmpeg (--configure)
+E: Sub-process .../dpkg returned an error code (1)
+```
+
+处理方式:
+
+1. 选源成功后先运行 `pkg upgrade -y -o Acquire::Retries=3`,把 Termux bootstrap 包升级到当前源版本。
+2. 系统依赖里显式包含 `libc++`。
+3. Hermes 的 `.[termux]` 安装路径不需要系统 `ffmpeg`,自动脚本不再安装它,避免无关的多媒体包把安装卡住。
+
+### 3.4 `psutil==7.2.2` 不支持 Android 默认构建
 
 普通 `pip install -e '.[termux]'` 会在 `psutil` 处失败:
 
@@ -104,9 +128,9 @@ python scripts/install_psutil_android.py --pip "python -m pip"
 
 该脚本会下载 pinned `psutil-7.2.2` sdist,把平台判断从 Linux 扩展到 Android,再安装 patched wheel。
 
-### 3.4 Rust/C 扩展编译耗时
+### 3.5 Rust/C 扩展与 `cryptography` 构建卡住
 
-`jiter`、`pydantic-core`、`cryptography`、`uvloop`、`httptools` 等包会在 Android 上本地构建。需要提前安装:
+`jiter`、`pydantic-core`、`rpds-py` 等包会在 Android 上本地构建。需要提前安装:
 
 ```bash
 pkg install -y clang rust make pkg-config libffi openssl
@@ -118,7 +142,14 @@ pkg install -y clang rust make pkg-config libffi openssl
 export ANDROID_API_LEVEL="$(getprop ro.build.version.sdk)"
 ```
 
-本次设备上编译会出现数分钟无新输出的情况,但 `cargo`、`rustc`、`make` 进程仍在运行时属于正常。
+小米实测中,上游 `cryptography==46.0.7` 会卡在 `maturin` / `cargo metadata` 构建依赖阶段。自动脚本现在改为:
+
+1. 通过 `pkg install python-cryptography python-pillow` 使用 Termux 预编译包。
+2. 用 `python -m venv --system-site-packages venv` 让 venv 可见这些 Termux 包。
+3. pip 依赖列表中使用 `PyJWT==2.13.0` 而不是 `PyJWT[crypto]`,并跳过 `cryptography==46.0.7` 源码构建。
+4. `uvicorn` 使用非 `standard` extra,避免额外拉入 Android 上不必要的源码构建包。
+
+`jiter`、`pydantic-core` 等仍可能出现数分钟无新输出,但 `cargo`、`rustc`、`make` 进程仍在运行时属于正常。
 
 ---
 
@@ -129,13 +160,15 @@ AndroidControl 的「Hermes Agent 自动安装」按钮生成的脚本做了这�
 1. `termux-wake-lock` 防止安装中休眠。
 2. 设置 `ANDROID_API_LEVEL`、PyPI 镜像和 pip 超时/重试。
 3. 在多个 Termux 源之间自动选择可用源。
-4. 安装系统依赖: `curl git python clang rust make pkg-config libffi openssl nodejs ripgrep ffmpeg`。
-5. 下载 Hermes `main.tar.gz`,解压为 `~/hermes-agent`。
-6. 创建 `venv`,升级 `pip setuptools wheel`。
-7. 先执行 `scripts/install_psutil_android.py`。
-8. 再执行 `python -m pip install -e '.[termux]' -c constraints-termux.txt`。
-9. 链接 `hermes` 到 `$PREFIX/bin/hermes`。
-10. 运行 `hermes version` 和 `hermes doctor`。
+4. 先升级 Termux bootstrap 包,避免新镜像包链接到旧 `libc++`。
+5. 安装系统依赖: `libc++ curl git python clang rust make pkg-config libffi openssl nodejs ripgrep python-cryptography python-pillow`。
+6. 优先使用电脑端预推送的 `/data/local/tmp/hermes-agent-main.tar.gz`;没有时在手机端用带重试/断流保护的 `curl` 下载。
+7. 创建带 `--system-site-packages` 的 `venv`,升级 `pip setuptools wheel`。
+8. 先执行 `scripts/install_psutil_android.py`。
+9. 安装 Termux-safe 的 Hermes core + termux extras 依赖,跳过 `cryptography==46.0.7` 源码构建。
+10. 执行 `python -m pip install --no-deps -e .`。
+11. 链接 `hermes` 到 `$PREFIX/bin/hermes`。
+12. 用干净的 `PATH=$HOME/hermes-agent/venv/bin:$PREFIX/bin` 运行 `hermes version` 和 `hermes doctor`。
 
 安装成功后可验证:
 
@@ -168,7 +201,7 @@ Run 'hermes setup' to configure missing API keys
 1. 选中设备,进入「Termux」标签页。
 2. 确保手机 Termux 在空白 shell 提示符。
 3. 点击「Hermes Agent 自动安装」里的「安装 Hermes Agent」。
-4. AndroidControl 会把安装脚本推到手机并启动,之后观察手机 Termux 输出。
+4. AndroidControl 会先预下载 Hermes 源码包并推到手机,再把安装脚本推到手机并启动;之后观察手机 Termux 输出。
 5. 安装结束后在 Termux 里运行:
 
 ```bash
@@ -245,9 +278,32 @@ adb devices -l
 
 重新运行自动安装脚本即可。脚本会重新选择可用源,并重建 `~/hermes-agent`。
 
+### `ffmpeg` / `libplacebo` 链接失败
+
+这是旧脚本安装无关系统 `ffmpeg` 时触发的 Termux 运行库版本不一致问题。更新后的自动脚本会先 `pkg upgrade`,并且不再安装 `ffmpeg`。若设备已经停在半安装状态,先在 Termux 里运行:
+
+```bash
+pkg upgrade -y
+dpkg --configure -a
+```
+
+然后重新点击「安装 Hermes Agent」。
+
 ### pip 失败后重试
 
 如果失败发生在 Python 依赖阶段,重新运行自动安装脚本即可。已编译好的 wheel 通常保存在 Termux 的 pip cache,第二次会更快。
+
+### `cryptography` / `maturin` 长时间不动
+
+如果旧脚本卡在 `cryptography==46.0.7` 的 `maturin` 或 `cargo metadata`,先结束残留编译进程,再使用更新后的「安装 Hermes Agent」。新脚本会安装 Termux 的 `python-cryptography`,并在 venv 中复用它。
+
+### `hermes doctor` 报 `PermissionError: gh`
+
+这是从 adb/run-as 环境继承了 Android 系统目录进 `PATH`,命中了不可执行的系统占位文件。更新后的脚本会用干净的 Termux PATH 执行验证:
+
+```bash
+PATH="$HOME/hermes-agent/venv/bin:$PREFIX/bin" hermes doctor
+```
 
 ### 安装后只剩配置问题
 

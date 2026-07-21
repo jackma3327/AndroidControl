@@ -28,13 +28,15 @@ import { inspectBootFile } from "./boot/inspect.js";
 import { findColorOnDevice, findImageOnDevice } from "./vision/index.js";
 import type { TaskQueue } from "./services/TaskQueue.js";
 import type { MacroStore } from "./services/automation.js";
-import type { AiConfigStore } from "./services/aiConfig.js";
+import { toAiConfigStatus, type AiConfigStore } from "./services/aiConfig.js";
 import { requestDecision, testConnection } from "./services/aiAgent.js";
 import type { FarmService } from "./services/farm/index.js";
 import type { PortalClient } from "./services/portal/client.js";
 import { saveTextFile } from "./services/export.js";
+import { LogcatManager } from "./services/logcat.js";
 import type {
   AiConfig,
+  AiModelConfig,
   AiStepRequest,
   BatchTask,
   BatchTaskSpec,
@@ -64,6 +66,7 @@ export function registerIpc(
   portal: PortalClient,
   getWindow: () => BrowserWindow | null,
 ): void {
+  const logcat = new LogcatManager(adb);
   ipcMain.handle(IpcChannel.AdbStatus, () => adb.status());
   ipcMain.handle(IpcChannel.DepsCheck, () => checkDependencies());
 
@@ -176,6 +179,12 @@ export function registerIpc(
     IpcChannel.ScrcpyControl,
     (_e, sessionId: string, msg: ScrcpyControl) => scrcpy.control(sessionId, msg),
   );
+
+  // Live, package-scoped device logs for the mirror diagnostics panel.
+  ipcMain.handle(IpcChannel.LogcatStart, (e, serial: string, packageName: string) =>
+    logcat.start(e.sender, serial, packageName),
+  );
+  ipcMain.handle(IpcChannel.LogcatStop, (_e, sessionId: string) => logcat.stop(sessionId));
 
   // Batch task queue (group control).
   ipcMain.handle(IpcChannel.TasksEnqueue, (_e, spec: BatchTaskSpec): BatchTask[] => {
@@ -299,11 +308,12 @@ export function registerIpc(
 
   // AI agent: connection settings + one decision step (vision LLM call).
   ipcMain.handle(IpcChannel.AiConfigGet, () => aiConfig.get());
+  ipcMain.handle(IpcChannel.AiConfigStatus, async () => toAiConfigStatus(await aiConfig.get()));
   ipcMain.handle(IpcChannel.AiConfigSet, (_e, config: AiConfig) => aiConfig.set(config));
   ipcMain.handle(IpcChannel.AiStep, async (_e, req: AiStepRequest) =>
     requestDecision(await aiConfig.get(), req),
   );
-  ipcMain.handle(IpcChannel.AiTestConnection, (_e, config: AiConfig) => testConnection(config));
+  ipcMain.handle(IpcChannel.AiTestConnection, (_e, config: AiModelConfig) => testConnection(config));
 
   // Root execution: gated state machine with a confirm round-trip. One run at a
   // time; the active runner receives the renderer's confirm responses.

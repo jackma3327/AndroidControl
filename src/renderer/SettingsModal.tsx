@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 
-import type { AiConfig, AiConnectionTestResult, DependencyReport, DependencyStatus, OsKey } from "../shared/types.js";
+import type {
+  AiConfig,
+  AiConnectionTestResult,
+  AiModelConfig,
+  DependencyReport,
+  DependencyStatus,
+  OsKey,
+} from "../shared/types.js";
 
 const OS_LABEL: Record<OsKey, string> = {
   mac: "macOS",
@@ -9,11 +16,12 @@ const OS_LABEL: Record<OsKey, string> = {
   other: "当前系统",
 };
 
-type SettingsTab = "deps" | "ai" | "about";
+type SettingsTab = "deps" | "ai" | "links" | "about";
 
 const TABS: { id: SettingsTab; label: string }[] = [
   { id: "deps", label: "依赖检测" },
   { id: "ai", label: "AI 设置" },
+  { id: "links", label: "常用链接" },
   { id: "about", label: "关于" },
 ];
 
@@ -66,6 +74,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
           <div className="tab-body">
             {tab === "deps" && <DepsTab report={report} loading={loading} error={error} onRecheck={check} />}
             {tab === "ai" && <AiSettingsTab />}
+            {tab === "links" && <LinksTab />}
             {tab === "about" && <AboutTab os={report?.os ?? "other"} />}
           </div>
         </div>
@@ -128,6 +137,63 @@ function DepsTab({
   );
 }
 
+// --- 常用链接 ----------------------------------------------------------------
+
+interface LinkItem {
+  label: string;
+  url: string;
+  desc: string;
+}
+
+interface LinkGroup {
+  title: string;
+  items: LinkItem[];
+}
+
+const LINK_GROUPS: LinkGroup[] = [
+  {
+    title: "刷机 / Root 论坛",
+    items: [
+      { label: "XDA Developers", url: "https://xda-developers.com", desc: "全球最大的 Android 开发与刷机社区" },
+      { label: "小米社区(MIUI 论坛)", url: "https://www.miui.com/forum.php", desc: "官方 ROM、解锁与 Root 讨论" },
+      { label: "一加社区", url: "https://www.oneplus.com/cn/community", desc: "一加官方 ROM 与刷机专区" },
+      { label: "花粉俱乐部", url: "https://www.huawei.com/cn/", desc: "华为官方社区(EMUI/HarmonyOS 讨论)" },
+      { label: "酷安", url: "https://www.coolapk.com", desc: "国内活跃的 Android 玩机与应用分享社区" },
+    ],
+  },
+  {
+    title: "APK 免费下载站",
+    items: [
+      { label: "APKMirror", url: "https://www.apkmirror.com", desc: "官方 APK 镜像,校验签名,无广告捆绑" },
+      { label: "APKPure", url: "https://apkpure.com", desc: "多版本 APK 与 XAPK 下载" },
+      { label: "F-Droid", url: "https://f-droid.org", desc: "开源应用仓库,全部开源可审计" },
+      { label: "Aptoide", url: "https://aptoide.com", desc: "第三方应用商店,多语言应用较全" },
+    ],
+  },
+];
+
+function LinksTab() {
+  return (
+    <section className="panel">
+      <h3>常用链接</h3>
+      <p className="muted small">点击在系统默认浏览器中打开。仅作为常用资源导航,内容由对应网站自行负责。</p>
+      {LINK_GROUPS.map((group) => (
+        <div className="link-group" key={group.title}>
+          <h4>{group.title}</h4>
+          {group.items.map((item) => (
+            <div className="link-row" key={item.url}>
+              <a href={item.url} target="_blank" rel="noreferrer">
+                {item.label}
+              </a>
+              <span className="link-desc small">{item.desc}</span>
+            </div>
+          ))}
+        </div>
+      ))}
+    </section>
+  );
+}
+
 function AboutTab({ os }: { os: OsKey }) {
   return (
     <section className="panel">
@@ -172,6 +238,16 @@ const PROVIDERS: ProviderPreset[] = [
     visionCapable: true,
   },
   {
+    id: "siliconflow",
+    label: "硅基流动",
+    baseUrl: "https://api.siliconflow.cn/v1",
+    defaultModel: "Qwen/Qwen2.5-VL-72B-Instruct",
+    visionCapable: true,
+    note:
+      "默认填入 Qwen2.5-VL-72B 视觉模型,可在硅基流动控制台生成 API Key。「测试连接」后可从下拉列表换成其他视觉模型" +
+      "(名称含 VL/vision 的才支持图片输入,纯文本模型选了会和 DeepSeek 一样报错)。",
+  },
+  {
     id: "custom",
     label: "自定义(OpenAI 兼容)",
     baseUrl: "",
@@ -185,48 +261,48 @@ function inferProviderId(baseUrl: string): string {
   return PROVIDERS.find((p) => p.id !== "custom" && p.baseUrl === baseUrl)?.id ?? "custom";
 }
 
-function AiSettingsTab() {
-  const [cfg, setCfg] = useState<AiConfig | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
+/** One endpoint's fields: provider picker, baseUrl/key/model, test-connection. Reused for both pipeline stages. */
+function ModelFieldsPanel({
+  title,
+  value,
+  onChange,
+}: {
+  title?: string;
+  value: AiModelConfig;
+  onChange: (patch: Partial<AiModelConfig>) => void;
+}) {
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<AiConnectionTestResult | null>(null);
   const [models, setModels] = useState<string[]>([]);
 
-  useEffect(() => {
-    void window.api.ai.getConfig().then(setCfg);
-  }, []);
-
-  const update = (patch: Partial<AiConfig>) => {
-    setSaved(false);
-    setTestResult(null);
-    setCfg((c) => (c ? { ...c, ...patch } : c));
-  };
-
-  const providerId = cfg ? inferProviderId(cfg.baseUrl) : "custom";
+  const providerId = inferProviderId(value.baseUrl);
   const preset = PROVIDERS.find((p) => p.id === providerId);
 
   // For a NAMED preset, visionCapable is a fact about the endpoint, not a
-  // per-user setting — never trust whatever happens to be sitting in `cfg`
+  // per-user setting — never trust whatever happens to be sitting in `value`
   // for it (e.g. a stale value from before this field existed, or from
   // switching providers by editing baseUrl by hand instead of clicking a
   // preset button). Only "custom" lets the stored/edited value stand.
-  const effectiveCfg: AiConfig | null =
-    cfg && preset && preset.id !== "custom" ? { ...cfg, visionCapable: preset.visionCapable } : cfg;
+  const effectiveValue: AiModelConfig =
+    preset && preset.id !== "custom" ? { ...value, visionCapable: preset.visionCapable } : value;
+
+  const change = (patch: Partial<AiModelConfig>) => {
+    setTestResult(null);
+    onChange(patch);
+  };
 
   const selectProvider = (id: string) => {
     const next = PROVIDERS.find((p) => p.id === id);
     if (!next || next.id === "custom") return; // "custom" = leave whatever is already filled in alone.
-    update({ baseUrl: next.baseUrl, model: next.defaultModel, visionCapable: next.visionCapable });
+    change({ baseUrl: next.baseUrl, model: next.defaultModel, visionCapable: next.visionCapable });
     setModels([]);
   };
 
   const test = async () => {
-    if (!effectiveCfg) return;
     setTesting(true);
     setTestResult(null);
     try {
-      const result = await window.api.ai.testConnection(effectiveCfg);
+      const result = await window.api.ai.testConnection(effectiveValue);
       setTestResult(result);
       if (result.ok && result.models?.length) setModels(result.models);
     } finally {
@@ -234,27 +310,9 @@ function AiSettingsTab() {
     }
   };
 
-  const save = async () => {
-    if (!effectiveCfg) return;
-    setSaving(true);
-    try {
-      setCfg(await window.api.ai.setConfig(effectiveCfg));
-      setSaved(true);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  if (!cfg) return null;
-
   return (
-    <section className="panel">
-      <h3>AI 自动化(自主目标循环)</h3>
-      <p className="muted small">
-        在「镜像」标签里输入目标,AI 会反复读取界面(截图和/或 Portal 无障碍树)→ 决策 → 点击/滑动/输入,直到完成。
-        兼容任意 OpenAI 格式接口(官方、自建或中转)。Key 以明文保存在本机配置中。
-      </p>
-
+    <div className="ai-model-fields">
+      {title && <h4>{title}</h4>}
       <div className="seg">
         {PROVIDERS.map((p) => (
           <button
@@ -272,27 +330,27 @@ function AiSettingsTab() {
         <label className="form-row">
           <span>接口地址(baseUrl)</span>
           <input
-            value={cfg.baseUrl}
+            value={value.baseUrl}
             placeholder="https://api.deepseek.com/v1"
             spellCheck={false}
-            onChange={(e) => update({ baseUrl: e.target.value })}
+            onChange={(e) => change({ baseUrl: e.target.value })}
           />
         </label>
         <label className="form-row">
           <span>API Key</span>
           <input
             type="password"
-            value={cfg.apiKey}
+            value={value.apiKey}
             placeholder="sk-…"
             spellCheck={false}
-            onChange={(e) => update({ apiKey: e.target.value })}
+            onChange={(e) => change({ apiKey: e.target.value })}
           />
         </label>
         <label className="form-row">
           <span>模型{models.length > 0 ? "(测试连接后可选,来自接口的真实列表)" : ""}</span>
           {models.length > 0 ? (
-            <select value={cfg.model} onChange={(e) => update({ model: e.target.value })}>
-              {!models.includes(cfg.model) && <option value={cfg.model}>{cfg.model}</option>}
+            <select value={value.model} onChange={(e) => change({ model: e.target.value })}>
+              {!models.includes(value.model) && <option value={value.model}>{value.model}</option>}
               {models.map((m) => (
                 <option key={m} value={m}>
                   {m}
@@ -301,13 +359,103 @@ function AiSettingsTab() {
             </select>
           ) : (
             <input
-              value={cfg.model}
+              value={value.model}
               placeholder="deepseek-chat"
               spellCheck={false}
-              onChange={(e) => update({ model: e.target.value })}
+              onChange={(e) => change({ model: e.target.value })}
             />
           )}
         </label>
+        {providerId === "custom" && (
+          <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <input
+              type="checkbox"
+              checked={value.visionCapable}
+              onChange={(e) => change({ visionCapable: e.target.checked })}
+            />
+            模型支持图片输入(视觉模型)——关闭则完全依赖 Portal 无障碍树,不发送截图
+          </label>
+        )}
+      </div>
+
+      <div className="toolbar">
+        <button onClick={() => void test()} disabled={testing || !value.baseUrl || !value.apiKey}>
+          {testing ? "测试中…" : "测试连接"}
+        </button>
+      </div>
+      {testResult && <div className={`notice ${testResult.ok ? "info" : "error"}`}>{testResult.message}</div>}
+    </div>
+  );
+}
+
+function AiSettingsTab() {
+  const [cfg, setCfg] = useState<AiConfig | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+
+  useEffect(() => {
+    void window.api.ai.getConfig().then(setCfg);
+  }, []);
+
+  const update = (patch: Partial<AiConfig>) => {
+    setSaved(false);
+    setCfg((c) => (c ? { ...c, ...patch } : c));
+  };
+
+  const save = async () => {
+    if (!cfg) return;
+    setSaving(true);
+    try {
+      setCfg(await window.api.ai.setConfig(cfg));
+      setSaved(true);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (!cfg) return null;
+
+  const twoStage = cfg.mode === "twoStage";
+
+  return (
+    <section className="panel">
+      <h3>AI 自动化(自主目标循环)</h3>
+      <p className="muted small">
+        在「镜像」标签里输入目标,AI 会反复读取界面(截图和/或 Portal 无障碍树)→ 决策 → 点击/滑动/输入,直到完成。
+        兼容任意 OpenAI 格式接口(官方、自建或中转)。Key 以明文保存在本机配置中。
+      </p>
+
+      <div className="seg">
+        <button className={`seg-btn ${!twoStage ? "on" : ""}`} onClick={() => update({ mode: "single" })}>
+          单模型
+        </button>
+        <button className={`seg-btn ${twoStage ? "on" : ""}`} onClick={() => update({ mode: "twoStage" })}>
+          双模型(视觉描述 + 决策)
+        </button>
+      </div>
+      {twoStage && (
+        <p className="notice info small">
+          每一步先由下面「视觉描述模型」把截图翻译成文字描述棋盘/界面状态,再交给「决策模型」结合目标和历史决定下一步动作——
+          决策模型完全不接收截图,即使它本身是纯文本模型(如 DeepSeek)也能操作没有无障碍树的自绘界面(游戏、WebView 等)。
+          代价是每一步会多发一次网络请求,单步耗时会变长。
+        </p>
+      )}
+
+      <ModelFieldsPanel
+        title={twoStage ? "阶段一:视觉描述模型" : undefined}
+        value={cfg}
+        onChange={(patch) => update(patch)}
+      />
+
+      {twoStage && (
+        <ModelFieldsPanel
+          title="阶段二:决策模型"
+          value={cfg.decision}
+          onChange={(patch) => update({ decision: { ...cfg.decision, ...patch } })}
+        />
+      )}
+
+      <div className="form-grid">
         <label className="form-row">
           <span>最大步数</span>
           <input
@@ -318,29 +466,14 @@ function AiSettingsTab() {
             onChange={(e) => update({ maxSteps: Number(e.target.value) })}
           />
         </label>
-        {providerId === "custom" && (
-          <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            <input
-              type="checkbox"
-              checked={cfg.visionCapable}
-              onChange={(e) => update({ visionCapable: e.target.checked })}
-            />
-            模型支持图片输入(视觉模型)——关闭则完全依赖 Portal 无障碍树,不发送截图
-          </label>
-        )}
       </div>
 
       <div className="toolbar">
-        <button onClick={() => void test()} disabled={testing || !cfg.baseUrl || !cfg.apiKey}>
-          {testing ? "测试中…" : "测试连接"}
-        </button>
         <button className="primary" onClick={() => void save()} disabled={saving}>
           {saving ? "保存中…" : "保存"}
         </button>
         {saved && <span className="muted small">已保存 ✓</span>}
       </div>
-
-      {testResult && <div className={`notice ${testResult.ok ? "info" : "error"}`}>{testResult.message}</div>}
     </section>
   );
 }

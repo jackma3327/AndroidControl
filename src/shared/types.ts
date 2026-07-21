@@ -223,6 +223,28 @@ export interface ScrcpyVideoPacket {
   data: Uint8Array;
 }
 
+// --- device logcat streaming --------------------------------------------
+
+/** Metadata returned when a package-scoped logcat stream starts. */
+export interface LogcatStartResult {
+  sessionId: string;
+  serial: string;
+  packageName: string;
+  pid: number;
+}
+
+/** One raw logcat line routed from main to the renderer. */
+export interface LogcatLine {
+  sessionId: string;
+  text: string;
+}
+
+/** Final state for a logcat stream. */
+export interface LogcatClosed {
+  sessionId: string;
+  reason: string;
+}
+
 /** Input events injected back into the device over the control socket. */
 export type ScrcpyControl =
   | {
@@ -254,7 +276,13 @@ export type ScrcpyControl =
       hscroll: number;
       vscroll: number;
     }
-  | { kind: "backOrScreenOn"; action: "down" | "up" };
+  | { kind: "backOrScreenOn"; action: "down" | "up" }
+  /**
+   * Set the device clipboard; `paste: true` also injects a PASTE key press,
+   * which is the reliable path for typing non-ASCII text (adb `input text`
+   * silently drops CJK) — requires an already-focused editable field.
+   */
+  | { kind: "setClipboard"; text: string; paste: boolean };
 
 // --- automation: macro record / replay (M4) ------------------------------
 
@@ -439,11 +467,18 @@ export type TermuxStepStatus = "pending" | "running" | "success" | "error" | "sk
 
 /** One phase of the deploy flow, streamed to the UI as it progresses. */
 export interface TermuxStep {
-  /** Stable id the executor switches on: install/push/chmod/launch/wait/inject. */
+  /** Stable id the executor switches on, e.g. install/push/chmod/artifacts/launch/wait/inject. */
   id: string;
   label: string;
   status: TermuxStepStatus;
   detail?: string;
+}
+
+export interface TermuxArtifactSpec {
+  /** Host-side URL to download before the Termux script starts. */
+  url: string;
+  /** Exact device path where adb push should place the downloaded artifact. */
+  remotePath: string;
 }
 
 /**
@@ -458,6 +493,8 @@ export interface TermuxRunSpec {
   script: string;
   /** Seconds to wait after focusing Termux before typing (refocus/bootstrap). */
   launchWaitSec?: number;
+  /** Optional host-downloaded files to push before the script is launched. */
+  artifacts?: TermuxArtifactSpec[];
 }
 
 /** A saved Termux script — metadata only, for listing. */
@@ -552,25 +589,55 @@ export interface FarmRun {
 
 // --- AI agent: autonomous goal loop (OpenAI-compatible) ------------------
 
-/**
- * Connection settings for the LLM that drives the agent. Any OpenAI-compatible
- * chat endpoint works (official, local, or a relay). Persisted in userData.
- */
-export interface AiConfig {
+/** Connection fields for one OpenAI-compatible model endpoint. */
+export interface AiModelConfig {
   /** OpenAI-compatible base URL, e.g. https://api.deepseek.com/v1. */
   baseUrl: string;
   /** Bearer key. Stored in plaintext under userData — local desktop trust. */
   apiKey: string;
   /** Model id, e.g. deepseek-chat or gpt-4o. */
   model: string;
-  /** Safety cap on agent steps per run. Default 20. */
-  maxSteps: number;
   /**
    * Whether `model` accepts image input. Text-only models (e.g. DeepSeek's
    * hosted chat API) run the agent entirely off the Portal UI tree instead of
    * a screenshot — see main/services/aiAgent.ts buildChatBody.
    */
   visionCapable: boolean;
+}
+
+/** Which pipeline shape the agent uses to turn a screen into a decision. */
+export type AiMode =
+  /** One model receives the screenshot (if vision-capable) and decides directly. */
+  | "single"
+  /**
+   * Two models: the top-level (vision) endpoint first describes the screen in
+   * text, then `decision` (typically a cheaper/stronger text model) picks the
+   * action from that description + history + element list. Lets a text-only
+   * model like DeepSeek drive a screen with no accessibility tree.
+   */
+  | "twoStage";
+
+/**
+ * Connection settings for the LLM(s) that drive the agent. Any OpenAI-compatible
+ * chat endpoint works (official, local, or a relay). Persisted in userData.
+ */
+export interface AiConfig extends AiModelConfig {
+  mode: AiMode;
+  /** Safety cap on agent steps per run. Default 20. */
+  maxSteps: number;
+  /** Second-stage decision model, used only when `mode === "twoStage"`. */
+  decision: AiModelConfig;
+}
+
+/** Redacted AI config shape safe to expose to ordinary renderer status views. */
+export interface AiConfigStatus {
+  mode: AiMode;
+  baseUrl: string;
+  hasApiKey: boolean;
+  model: string;
+  maxSteps: number;
+  visionCapable: boolean;
+  decision: { baseUrl: string; hasApiKey: boolean; model: string; visionCapable: boolean };
 }
 
 /** Result of a live connection check against an AiConfig's endpoint. */
@@ -581,15 +648,33 @@ export interface AiConnectionTestResult {
   models?: string[];
 }
 
+/** Detected 9x10 Xiangqi board grid in the model screenshot coordinate space. */
+export interface XiangqiBoardGeometry {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  cellWidth: number;
+  cellHeight: number;
+}
+
 /** One action the model can ask the agent to perform on the device. */
 export type AiAction =
   | { type: "tap"; x: number; y: number }
   /** Tap the PortalNode with this index from the step's uiTree (M8.2); resolved to a plain tap before execution. */
   | { type: "tapElement"; index: number }
+  /** Tap a Xiangqi board intersection: col 0..8 left-to-right, row 0..9 top-to-bottom. */
+  | { type: "xiangqiTap"; col: number; row: number }
+  /** Move a Xiangqi piece by tapping source then target board intersections. */
+  | { type: "xiangqiMove"; from: { col: number; row: number }; to: { col: number; row: number } }
   | { type: "swipe"; x1: number; y1: number; x2: number; y2: number; durationMs?: number }
+  /** Touch-and-hold at a point (context menus, drag handles, delete modes). */
+  | { type: "longPress"; x: number; y: number }
+  /** Semantic scroll — the client turns it into a safe swipe; "down" reveals content below. */
+  | { type: "scroll"; direction: "up" | "down" | "left" | "right" }
   /** Android KeyEvent keycode (e.g. 4=back, 3=home, 66=enter, 67=del). */
   | { type: "key"; keycode: number }
-  /** Inject UTF-8 text at the current focus (via adb input). */
+  /** Inject UTF-8 text at the current focus (ASCII via adb input; non-ASCII via clipboard paste). */
   | { type: "text"; text: string }
   | { type: "wait"; ms: number }
   /** Terminal: the goal is reached (or judged unreachable). */
@@ -606,21 +691,31 @@ export interface AiDecision {
 export interface AiHistoryEntry {
   thought: string;
   action: AiAction;
+  /** Compact observation after the action settled, used to help the model avoid blind repeats. */
+  outcome?: string;
 }
 
 /** Renderer → main request for the next agent decision. */
 export interface AiStepRequest {
   /** The user's natural-language objective for the whole run. */
   goal: string;
-  /** Device resolution the coordinates live in. */
+  /** Coordinate resolution the model should use for this decision. */
   width: number;
   height: number;
   /** Compact log of prior steps, oldest first. */
   history: AiHistoryEntry[];
   /** Current screen as a data URL (image/jpeg or image/png). */
   screenshot: string;
+  /**
+   * Text description of the current screen already produced by the vision
+   * stage of a "twoStage" run — folded into the decision prompt in place of
+   * the (omitted) screenshot. Absent in "single" mode.
+   */
+  screenDescription?: string;
   /** Portal accessibility tree for this step, when available (M8.2); omitted/empty falls back to vision-only prompting. */
   uiTree?: PortalNode[];
+  /** Detected Xiangqi grid, when the current screenshot looks like a 9x10 Chinese chess board. */
+  xiangqiBoard?: XiangqiBoardGeometry;
   /**
    * Whether the soft keyboard is currently shown (from Portal's phone_state).
    * Lets a text-only model tell "my tap already focused this field" from

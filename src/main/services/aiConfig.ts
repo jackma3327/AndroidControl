@@ -8,14 +8,23 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 
-import type { AiConfig } from "../../shared/types.js";
+import type { AiConfig, AiConfigStatus, AiModelConfig } from "../../shared/types.js";
+
+export const DEFAULT_DECISION_CONFIG: AiModelConfig = {
+  baseUrl: "https://api.deepseek.com/v1",
+  apiKey: "",
+  model: "deepseek-chat",
+  visionCapable: false,
+};
 
 export const DEFAULT_AI_CONFIG: AiConfig = {
+  mode: "single",
   baseUrl: "https://api.deepseek.com/v1",
   apiKey: "",
   model: "deepseek-chat",
   maxSteps: 20,
   visionCapable: false,
+  decision: DEFAULT_DECISION_CONFIG,
 };
 
 export class AiConfigStore {
@@ -42,6 +51,23 @@ export class AiConfigStore {
   }
 }
 
+export function toAiConfigStatus(config: AiConfig): AiConfigStatus {
+  return {
+    mode: config.mode,
+    baseUrl: config.baseUrl,
+    hasApiKey: config.apiKey.trim().length > 0,
+    model: config.model,
+    maxSteps: config.maxSteps,
+    visionCapable: config.visionCapable,
+    decision: {
+      baseUrl: config.decision.baseUrl,
+      hasApiKey: config.decision.apiKey.trim().length > 0,
+      model: config.decision.model,
+      visionCapable: config.decision.visionCapable,
+    },
+  };
+}
+
 /**
  * Endpoints known to reject image content outright (confirmed: DeepSeek's
  * hosted API returns 400 "unknown variant `image_url`, expected `text`").
@@ -54,12 +80,23 @@ const KNOWN_TEXT_ONLY_BASE_URLS = ["https://api.deepseek.com/v1"];
 function normalize(raw: unknown): AiConfig {
   const o = (raw ?? {}) as Partial<AiConfig>;
   const maxSteps = Number(o.maxSteps);
-  const baseUrl = (o.baseUrl ?? DEFAULT_AI_CONFIG.baseUrl).toString().trim().replace(/\/+$/, "");
+  return {
+    ...normalizeModelConfig(o, DEFAULT_AI_CONFIG),
+    mode: o.mode === "twoStage" ? "twoStage" : "single",
+    maxSteps: Number.isFinite(maxSteps) ? Math.min(100, Math.max(1, Math.round(maxSteps))) : DEFAULT_AI_CONFIG.maxSteps,
+    // Pre-dating the twoStage mode: a saved config has no `decision` object at all.
+    decision: normalizeModelConfig(o.decision, DEFAULT_DECISION_CONFIG),
+  };
+}
+
+/** Coerce partial/foreign input onto one AiModelConfig endpoint, with a fallback default. */
+function normalizeModelConfig(raw: unknown, fallback: AiModelConfig): AiModelConfig {
+  const o = (raw ?? {}) as Partial<AiModelConfig>;
+  const baseUrl = (o.baseUrl ?? fallback.baseUrl).toString().trim().replace(/\/+$/, "");
   return {
     baseUrl,
     apiKey: (o.apiKey ?? "").toString().trim(),
-    model: (o.model ?? DEFAULT_AI_CONFIG.model).toString().trim(),
-    maxSteps: Number.isFinite(maxSteps) ? Math.min(100, Math.max(1, Math.round(maxSteps))) : DEFAULT_AI_CONFIG.maxSteps,
+    model: (o.model ?? fallback.model).toString().trim(),
     // A pre-M8.2 saved config has no visionCapable field at all. Default to
     // true (preserve "always sent a screenshot") *unless* the baseUrl is a
     // known text-only endpoint — otherwise an old DeepSeek config would keep

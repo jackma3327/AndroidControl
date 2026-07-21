@@ -10,8 +10,10 @@ import type { FlashRebootTarget } from "../main/services/flash.js";
 import type {
   AdbStatus,
   AiConfig,
+  AiConfigStatus,
   AiConnectionTestResult,
   AiDecision,
+  AiModelConfig,
   AiStepRequest,
   AppPackage,
   CpuInfo,
@@ -38,6 +40,9 @@ import type {
   ColorSpec,
   Macro,
   MacroSummary,
+  LogcatClosed,
+  LogcatLine,
+  LogcatStartResult,
   RootConfirmRequest,
   RootPhaseState,
   RootPlan,
@@ -80,6 +85,8 @@ export const IpcChannel = {
   ScrcpyStart: "scrcpy:start",
   ScrcpyStop: "scrcpy:stop",
   ScrcpyControl: "scrcpy:control",
+  LogcatStart: "logcat:start",
+  LogcatStop: "logcat:stop",
   TasksEnqueue: "tasks:enqueue",
   TasksList: "tasks:list",
   TasksCancel: "tasks:cancel",
@@ -101,6 +108,7 @@ export const IpcChannel = {
   RootExecute: "root:execute",
   RootConfirmRespond: "root:confirm-respond",
   AiConfigGet: "ai:config:get",
+  AiConfigStatus: "ai:config:status",
   AiConfigSet: "ai:config:set",
   AiStep: "ai:step",
   AiTestConnection: "ai:test-connection",
@@ -131,6 +139,8 @@ export const IpcChannel = {
   EvtDevicesChanged: "evt:devices-changed",
   EvtScrcpyPacket: "evt:scrcpy-packet",
   EvtScrcpyClosed: "evt:scrcpy-closed",
+  EvtLogcatLine: "evt:logcat-line",
+  EvtLogcatClosed: "evt:logcat-closed",
   EvtTasksChanged: "evt:tasks-changed",
   EvtTermuxProgress: "evt:termux-progress",
   EvtTermuxRunProgress: "evt:termux-run-progress",
@@ -209,6 +219,13 @@ export interface ControlApi {
     onPacket(cb: (packet: ScrcpyVideoPacket) => void): () => void;
     /** Subscribe to session-closed events; returns an unsubscribe fn. */
     onClosed(cb: (info: { sessionId: string; reason: string }) => void): () => void;
+  };
+  logcat: {
+    /** Start a live log stream restricted to the current process of one package. */
+    start(serial: string, packageName: string): Promise<LogcatStartResult>;
+    stop(sessionId: string): Promise<void>;
+    onLine(cb: (line: LogcatLine) => void): () => void;
+    onClosed(cb: (info: LogcatClosed) => void): () => void;
   };
   tasks: {
     /** Fan a batch operation out across devices; returns the created tasks. */
@@ -298,12 +315,14 @@ export interface ControlApi {
   ai: {
     /** Read the saved AI connection settings (key included; local trust). */
     getConfig(): Promise<AiConfig>;
+    /** Read AI connection status without exposing the API key. */
+    getStatus(): Promise<AiConfigStatus>;
     /** Persist AI connection settings; returns the stored config. */
     setConfig(config: AiConfig): Promise<AiConfig>;
     /** Ask the model for the next action given the goal, history, and screen. */
     step(req: AiStepRequest): Promise<AiDecision>;
-    /** Live-check a (possibly unsaved) config against its endpoint; also returns the model list. */
-    testConnection(config: AiConfig): Promise<AiConnectionTestResult>;
+    /** Live-check a (possibly unsaved) single endpoint (either stage); also returns the model list. */
+    testConnection(config: AiModelConfig): Promise<AiConnectionTestResult>;
   };
   farm: {
     devices: {

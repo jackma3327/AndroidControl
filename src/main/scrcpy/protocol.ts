@@ -30,6 +30,7 @@ const TYPE_INJECT_KEYCODE = 0;
 const TYPE_INJECT_TOUCH_EVENT = 2;
 const TYPE_INJECT_SCROLL_EVENT = 3;
 const TYPE_BACK_OR_SCREEN_ON = 4;
+const TYPE_SET_CLIPBOARD = 9;
 
 const MOTION_ACTION = { down: 0, up: 1, move: 2 } as const;
 const KEY_ACTION = { down: 0, up: 1 } as const;
@@ -163,6 +164,8 @@ export function encodeControl(msg: ScrcpyControl): Buffer {
       return encodeScroll(msg);
     case "backOrScreenOn":
       return encodeBackOrScreenOn(msg.action);
+    case "setClipboard":
+      return encodeSetClipboard(msg);
   }
 }
 
@@ -205,6 +208,21 @@ function encodeScroll(msg: Extract<ScrcpyControl, { kind: "scroll" }>): Buffer {
   b.writeInt16BE(floatToI16fp(msg.hscroll), 13);
   b.writeInt16BE(floatToI16fp(msg.vscroll), 15);
   b.writeInt32BE(0, 17); // buttons
+  return b;
+}
+
+/**
+ * Set clipboard (+ optional paste) — 14 bytes header + UTF-8 text.
+ * Layout (scrcpy v2.x): type(1) + sequence(8, 0 = no ack) + paste(1) + len(4).
+ */
+function encodeSetClipboard(msg: Extract<ScrcpyControl, { kind: "setClipboard" }>): Buffer {
+  const text = Buffer.from(msg.text, "utf8");
+  const b = Buffer.alloc(14 + text.length);
+  b.writeUInt8(TYPE_SET_CLIPBOARD, 0);
+  b.writeBigUInt64BE(0n, 1); // sequence: 0 = don't ack
+  b.writeUInt8(msg.paste ? 1 : 0, 9);
+  b.writeUInt32BE(text.length, 10);
+  text.copy(b, 14);
   return b;
 }
 

@@ -25,7 +25,7 @@ export function FilesTab({ serial, enabled }: { serial: string; enabled: boolean
         .catch((err: unknown) => setError(String(err)))
         .finally(() => setLoading(false));
     },
-    [serial, enabled],
+    [serial, enabled, setPath],
   );
 
   // Reload the (possibly restored) path on mount / device change.
